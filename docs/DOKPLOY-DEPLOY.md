@@ -4,19 +4,22 @@ Production stack: `docker-compose.dokploy.yml` (the root
 `docker-compose.yml` stays as the local-dev Postgres/Redis stack —
 do not deploy that one).
 
-Four containers from one image (`Dockerfile`):
+Five containers — four from one image (`Dockerfile`), plus Postgres:
 
 | Service    | Command            | Port | Public?                          |
 | ---------- | ------------------ | ---- | -------------------------------- |
 | `web`      | `npm run start`    | 3000 | Yes — your app domain            |
 | `worker`   | `npm run worker`   | —    | No                               |
 | `realtime` | `npm run realtime` | 4001 | Yes — a separate socket domain   |
+| `postgres` | Postgres 16        | 5432 | No — internal only, data volume  |
 | `redis`    | Redis 7 (AOF)      | 6379 | No — internal only, data volume  |
 
-Postgres is **not** in the stack: `DATABASE_URL` keeps pointing at
-the existing Neon database, so all production data carries over
-untouched. Redis moves in-house (the `redis` service), which also
-ends the Upstash command-cap problem.
+Postgres is self-hosted (the `postgres` service): `DATABASE_URL` is
+wired internally by the compose file from `POSTGRES_USER` /
+`POSTGRES_PASSWORD` / `POSTGRES_DB`. Production data does **not**
+move by itself — dump Neon and restore it into the container before
+cutover (see "Database migration" below). Redis also moves in-house
+(the `redis` service), which ends the Upstash command-cap problem.
 
 ## 0. Before you start
 
@@ -45,7 +48,11 @@ each value comes from:
   This is also a **build argument**: it is baked into the browser
   bundle, so it must be set before the first deploy, and changing it
   later needs a redeploy.
-- `DATABASE_URL` — copy the current value from Vercel/Render (Neon).
+- `POSTGRES_USER`, `POSTGRES_DB` — optional; both default to
+  `omnichannel`. `POSTGRES_PASSWORD` — **required**: set a strong
+  password. Avoid URL-special characters (`@ : / # ?`) in it — the
+  compose file interpolates it into `DATABASE_URL`. Do **not** set
+  `DATABASE_URL` itself; it is built internally from these three.
 - `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY` — copy the **exact** current
   production values. A different `ENCRYPTION_KEY` makes every stored
   channel credential (Meta/WhatsApp/Telegram/Gmail tokens) unreadable;
@@ -63,8 +70,8 @@ each value comes from:
   per-workspace keys set in the app take precedence).
 - `TIKTOK_*` — copy over if present; harmless either way.
 
-Do **not** set `REDIS_URL`, `PORT`, or `SOCKET_PORT` — the compose
-file wires those internally.
+Do **not** set `DATABASE_URL`, `REDIS_URL`, `PORT`, or
+`SOCKET_PORT` — the compose file wires those internally.
 
 ## 3. Domains (Dokploy → this service → Domains)
 
@@ -80,8 +87,31 @@ published.
 
 Deploy and watch the logs. The first build takes several minutes
 (dependencies + Next.js production build). Expected end state: all
-four services running, `web` healthcheck green, worker logs showing
+five services running, `web` healthcheck green, worker logs showing
 the BullMQ workers started and the boot recovery sweep ran.
+
+## Database migration (Neon → the postgres container)
+
+Do this once, at cutover, while the old deployment is quiet (the
+Render worker is suspended, so nothing is writing):
+
+1. Dump Neon from any machine with `pg_dump` (use the current Neon
+   `DATABASE_URL` from Render's worker env):
+   `pg_dump "<NEON_DATABASE_URL>" -Fc -f omnichannel.dump`
+2. Copy the dump to the VPS and restore it into the running
+   container (Dokploy's terminal for the `postgres` service works):
+   `pg_restore -U omnichannel -d omnichannel --no-owner omnichannel.dump`
+   (adjust user/db if you changed the `POSTGRES_*` defaults).
+3. Sanity-check before going live: row counts on a few tables
+   (`Channel`, `Conversation`, `Message`, `User`) should match Neon.
+4. `ENCRYPTION_KEY` must be the exact production value (step 2) —
+   the restored channel credentials are encrypted with it.
+
+After cutover, the VPS Postgres is the only live database. Neon
+becomes a stale snapshot: any rollback after cutover loses data
+written since, unless it is dumped back the same way. Back up the
+`postgres-data` volume (or schedule `pg_dump` on the VPS) — there is
+no Neon safety net anymore.
 
 ## 5. Point the outside world at the new domain
 
@@ -107,7 +137,8 @@ target the old Vercel address:
 ## 6. Verify
 
 - Open the app domain: login works, your workspaces and history are
-  all there (same Neon database).
+  all there (restored from the Neon dump — spot-check a known
+  conversation).
 - Inbox: open a conversation — new messages appear live (socket
   connected to the socket domain).
 - Send a test message from the website widget on your portfolio and
@@ -122,6 +153,9 @@ Render worker is currently suspended, so starting the VPS worker is
 safe — but if you ever revive the Render services, stop the VPS
 worker first (or the other way round).
 
-Rollback is simple: the Vercel deployment is untouched by all of
-this — point DNS and the external callbacks back, and stop the VPS
-worker before restarting anything on Render.
+Rollback: the Vercel deployment is untouched by all of this —
+point DNS and the external callbacks back, and stop the VPS worker
+before restarting anything on Render. But note the database caveat
+above: after cutover the VPS Postgres holds the live data, so a
+rollback also needs the data dumped back to Neon, or whatever was
+written on the VPS after cutover is lost.
