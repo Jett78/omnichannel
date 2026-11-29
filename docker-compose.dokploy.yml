@@ -1,0 +1,157 @@
+# ─── Unified Omnichannel Inbox — production stack for Dokploy ───────────────
+#
+# Deploy this file (not docker-compose.yml — that one is the local-dev
+# Postgres/Redis stack) as a Dokploy "Compose" service:
+#
+#   1. Set every variable below in Dokploy's Environment tab for this
+#      service BEFORE the first deploy — Dokploy substitutes them into
+#      this file. NEXT_PUBLIC_SOCKET_URL is also a build argument, so
+#      changing it later requires a redeploy (rebuild).
+#   2. In Dokploy's Domains tab, attach:
+#        web      → your app domain    (port 3000, HTTPS on)
+#        realtime → your socket domain (port 4001, HTTPS on)
+#      Both services join dokploy-network so Traefik can reach them.
+#      No ports are published on the host.
+#   3. Postgres stays on Neon — DATABASE_URL points there, exactly as
+#      in the current Vercel/Render deployment. Redis is self-hosted
+#      here (the `redis` service); REDIS_URL is wired internally and
+#      must NOT be set in Dokploy's environment.
+#
+# Full walkthrough: docs/DOKPLOY-DEPLOY.md
+
+x-app-env: &app-env
+  NODE_ENV: production
+  # Public URLs of THIS deployment (your VPS domains)
+  APP_URL: ${APP_URL}
+  BETTER_AUTH_URL: ${BETTER_AUTH_URL}
+  NEXT_PUBLIC_SOCKET_URL: ${NEXT_PUBLIC_SOCKET_URL}
+  # Data — same Neon database as the current deployment
+  DATABASE_URL: ${DATABASE_URL}
+  # Internal Redis (the service below) — never override in Dokploy
+  REDIS_URL: redis://redis:6379
+  # Secrets — copy the EXACT current production values. Changing
+  # ENCRYPTION_KEY makes every stored channel credential unreadable;
+  # changing BETTER_AUTH_SECRET logs every user out.
+  BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+  # Mail (SMTP relay)
+  MAIL_FROM: ${MAIL_FROM:-}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-}
+  SMTP_SECURE: ${SMTP_SECURE:-}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASS: ${SMTP_PASS:-}
+  # Meta (Messenger / Instagram / WhatsApp) — redirect URIs must use
+  # the NEW app domain and be registered in the Meta app settings
+  META_APP_ID: ${META_APP_ID:-}
+  META_APP_SECRET: ${META_APP_SECRET:-}
+  META_APP_SECRET_2: ${META_APP_SECRET_2:-}
+  META_GRAPH_API_VERSION: ${META_GRAPH_API_VERSION:-}
+  META_FACEBOOK_REDIRECT_URI: ${META_FACEBOOK_REDIRECT_URI:-}
+  META_WEBHOOK_VERIFY_TOKEN: ${META_WEBHOOK_VERIFY_TOKEN:-}
+  INSTAGRAM_APP_ID: ${INSTAGRAM_APP_ID:-}
+  INSTAGRAM_APP_SECRET: ${INSTAGRAM_APP_SECRET:-}
+  INSTAGRAM_REDIRECT_URI: ${INSTAGRAM_REDIRECT_URI:-}
+  INSTAGRAM_WEBHOOK_VERIFY_TOKEN: ${INSTAGRAM_WEBHOOK_VERIFY_TOKEN:-}
+  WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+  WHATSAPP_WEBHOOK_VERIFY_TOKEN: ${WHATSAPP_WEBHOOK_VERIFY_TOKEN:-}
+  WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID: ${WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:-}
+  WHATSAPP_GRAPH_API_VERSION: ${WHATSAPP_GRAPH_API_VERSION:-}
+  # Gmail channel — redirect URI must use the NEW domain and be added
+  # in the Google Cloud console
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
+  # AI fallback (per-workspace keys configured in the app win over this)
+  AI_API_KEY: ${AI_API_KEY:-}
+  AI_BASE_URL: ${AI_BASE_URL:-}
+  AI_MODEL: ${AI_MODEL:-}
+  # TikTok (access-gated; harmless to carry over)
+  TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY:-}
+  TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+  TIKTOK_REDIRECT_URI: ${TIKTOK_REDIRECT_URI:-}
+  TIKTOK_WEBHOOK_SECRET: ${TIKTOK_WEBHOOK_SECRET:-}
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_SOCKET_URL: ${NEXT_PUBLIC_SOCKET_URL}
+    image: omnichannel-app
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      PORT: "3000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - default
+      - dokploy-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://localhost:3000/login').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  worker:
+    image: omnichannel-app
+    restart: unless-stopped
+    command: npm run worker
+    environment: *app-env
+    depends_on:
+      redis:
+        condition: service_healthy
+      # Ensures the shared image is built (by the web service) first
+      web:
+        condition: service_started
+    networks:
+      - default
+
+  realtime:
+    image: omnichannel-app
+    restart: unless-stopped
+    command: npm run realtime
+    environment:
+      <<: *app-env
+      SOCKET_PORT: "4001"
+    depends_on:
+      redis:
+        condition: service_healthy
+      web:
+        condition: service_started
+    networks:
+      - default
+      - dokploy-network
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # AOF persistence: BullMQ state must survive container restarts
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - default
+
+volumes:
+  redis-data:
+
+networks:
+  # Created by Dokploy itself; Traefik routes public domains through it
+  dokploy-network:
+    external: true

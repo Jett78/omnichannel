@@ -1,0 +1,16 @@
+# Keep the build context (and the final image) free of local state.
+# NOTE: .env is excluded on purpose — production values are injected
+# by Dokploy's Environment settings, never baked into the image.
+.git
+.github
+node_modules
+.next
+.env
+.env.*
+!.env.example
+*.log
+coverage
+.vercel
+*.muse-github-snapshot-sync.json
+docs
+README.md
