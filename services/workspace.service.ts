@@ -384,6 +384,36 @@ export const workspaceService = {
     });
   },
 
+  /**
+   * Public preview of an invitation for the /accept-invite landing page.
+   * The token itself is the credential — anyone holding the email link
+   * can see which workspace and email it belongs to. Returns null for an
+   * unknown token; `valid` is false for accepted/revoked/expired ones.
+   */
+  async getInvitationPreview(token: string) {
+    const invitation = await prisma.invitation.findUnique({
+      where: { token },
+      select: {
+        email: true,
+        role: true,
+        status: true,
+        expiresAt: true,
+        workspace: { select: { name: true } },
+        invitedBy: { select: { name: true } },
+      },
+    });
+    if (!invitation) return null;
+    return {
+      valid: invitation.status === "PENDING" && invitation.expiresAt > new Date(),
+      status: invitation.status,
+      email: invitation.email,
+      role: invitation.role,
+      expiresAt: invitation.expiresAt.toISOString(),
+      workspaceName: invitation.workspace.name,
+      invitedByName: invitation.invitedBy?.name ?? null,
+    };
+  },
+
   async updateMemberRole(
     actorId: string,
     workspaceId: string,

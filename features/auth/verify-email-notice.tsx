@@ -17,7 +17,14 @@ import {
 } from "@/features/auth/verification-watch-client";
 import { authClient, useSession } from "@/lib/auth-client";
 
-export function VerifyEmailNotice({ initialEmail }: { initialEmail?: string | null }) {
+export function VerifyEmailNotice({
+  initialEmail,
+  nextPath,
+}: {
+  initialEmail?: string | null;
+  /** Destination carried from sign-up (e.g. an invite link). */
+  nextPath?: string | null;
+}) {
   const router = useRouter();
   const { data: session } = useSession();
   const [message, setMessage] = useState<string | null>(null);
@@ -101,7 +108,7 @@ export function VerifyEmailNotice({ initialEmail }: { initialEmail?: string | nu
           if (cancelled) return;
           if (exchanged) {
             clearVerificationWatch();
-            router.push("/dashboard");
+            router.push(nextPath ?? "/dashboard");
             router.refresh();
             return;
           }
@@ -110,7 +117,11 @@ export function VerifyEmailNotice({ initialEmail }: { initialEmail?: string | nu
         if (sessionEmail) {
           router.refresh();
         } else if (email) {
-          router.push(`/login?verified=1&email=${encodeURIComponent(email)}`);
+          router.push(
+            `/login?verified=1&email=${encodeURIComponent(email)}${
+              nextPath ? `&next=${encodeURIComponent(nextPath)}` : ""
+            }`,
+          );
         }
       })();
     }, 1400);
@@ -118,7 +129,7 @@ export function VerifyEmailNotice({ initialEmail }: { initialEmail?: string | nu
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [justVerified, watchId, sessionEmail, email, router]);
+  }, [justVerified, watchId, sessionEmail, email, router, nextPath]);
 
   async function onResend() {
     if (!email) {
@@ -130,7 +141,7 @@ export function VerifyEmailNotice({ initialEmail }: { initialEmail?: string | nu
     try {
       const result = await authClient.sendVerificationEmail({
         email,
-        callbackURL: "/dashboard",
+        callbackURL: nextPath ?? "/dashboard",
       });
       setMessage(
         result.error
@@ -160,9 +171,13 @@ export function VerifyEmailNotice({ initialEmail }: { initialEmail?: string | nu
           </span>
           <Button asChild className="rounded-full px-5">
             {sessionEmail || watchId ? (
-              <Link href="/dashboard">Continue to your inbox</Link>
+              <Link href={nextPath ?? "/dashboard"}>Continue to your inbox</Link>
             ) : (
-              <Link href={`/login?verified=1&email=${encodeURIComponent(email)}`}>
+              <Link
+                href={`/login?verified=1&email=${encodeURIComponent(email)}${
+                  nextPath ? `&next=${encodeURIComponent(nextPath)}` : ""
+                }`}
+              >
                 Continue to sign in
               </Link>
             )}
@@ -221,7 +236,7 @@ export function VerifyEmailNotice({ initialEmail }: { initialEmail?: string | nu
         <p className="text-muted-foreground text-center text-sm">
           Already verified?{" "}
           <Link
-            href="/login"
+            href={nextPath ? `/login?next=${encodeURIComponent(nextPath)}` : "/login"}
             className="text-primary font-semibold underline-offset-4 hover:underline"
           >
             Sign in

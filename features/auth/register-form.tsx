@@ -46,6 +46,10 @@ export function RegisterForm({ nextPath }: { nextPath?: string | null }) {
         name: parsed.data.name,
         email: parsed.data.email,
         password: parsed.data.password,
+        // When the user arrived with a destination (e.g. an invite
+        // link), the verification email's link brings them back to it
+        // instead of the app root.
+        callbackURL: nextPath ?? undefined,
       });
       if (result.error) {
         setError(result.error.message ?? "Registration failed. Please try again.");
@@ -58,7 +62,11 @@ export function RegisterForm({ nextPath }: { nextPath?: string | null }) {
       // is clicked — on ANY device — this tab can sign itself in
       // automatically instead of falling back to the sign-in page.
       await createVerificationWatch(parsed.data.email);
-      router.push(`/verify-email?email=${encodeURIComponent(parsed.data.email)}`);
+      router.push(
+        `/verify-email?email=${encodeURIComponent(parsed.data.email)}${
+          nextPath ? `&next=${encodeURIComponent(nextPath)}` : ""
+        }`,
+      );
       router.refresh();
     } catch {
       setError("Something went wrong while creating your account. Please try again.");
