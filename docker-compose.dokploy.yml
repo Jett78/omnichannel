@@ -12,14 +12,11 @@
 #        realtime → your socket domain (port 4001, HTTPS on)
 #      Both services join dokploy-network so Traefik can reach them.
 #      No ports are published on the host.
-#   3. Postgres AND Redis are self-hosted here (the `postgres` and
-#      `redis` services). DATABASE_URL and REDIS_URL are wired
-#      internally and must NOT be set in Dokploy's environment — only
-#      POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB are set there,
-#      and the compose file builds DATABASE_URL from them. Production
-#      data does NOT move by itself: dump the current Neon database
-#      and restore it into the postgres container BEFORE the cutover
-#      (see docs/DOKPLOY-DEPLOY.md, "Database migration").
+#   3. Redis is self-hosted here (the `redis` service) and REDIS_URL
+#      is wired internally — do NOT set it in Dokploy. Postgres runs
+#      OUTSIDE this stack: set DATABASE_URL in Dokploy's Environment
+#      tab to your external postgres URL. No postgres container is
+#      started here.
 #
 # Full walkthrough: docs/DOKPLOY-DEPLOY.md
 
@@ -29,11 +26,9 @@ x-app-env: &app-env
   APP_URL: ${APP_URL}
   BETTER_AUTH_URL: ${BETTER_AUTH_URL}
   NEXT_PUBLIC_SOCKET_URL: ${NEXT_PUBLIC_SOCKET_URL}
-  # Data — internal Postgres (the service below), built from the
-  # POSTGRES_* values in Dokploy's environment. Never override in
-  # Dokploy. Keep POSTGRES_PASSWORD free of URL-special characters
-  # (@ : / # ?), or URL-encode it — it is interpolated into this URL.
-  DATABASE_URL: postgresql://${POSTGRES_USER:-omnichannel}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-omnichannel}
+  # Data — external Postgres, supplied in Dokploy's environment.
+  # Host must be reachable from the compose network (not localhost).
+  DATABASE_URL: ${DATABASE_URL}
   # Internal Redis (the service below) — never override in Dokploy
   REDIS_URL: redis://redis:6379
   # Secrets — copy the EXACT current production values. Changing
@@ -78,6 +73,17 @@ x-app-env: &app-env
   TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
   TIKTOK_REDIRECT_URI: ${TIKTOK_REDIRECT_URI:-}
   TIKTOK_WEBHOOK_SECRET: ${TIKTOK_WEBHOOK_SECRET:-}
+  # X (Twitter) DMs
+  X_CLIENT_ID: ${X_CLIENT_ID:-}
+  X_CLIENT_SECRET: ${X_CLIENT_SECRET:-}
+  X_REDIRECT_URI: ${X_REDIRECT_URI:-}
+  X_WEBHOOK_ID: ${X_WEBHOOK_ID:-}
+  # S3-compatible media storage (WhatsApp media processor)
+  S3_ENDPOINT: ${S3_ENDPOINT:-}
+  S3_REGION: ${S3_REGION:-}
+  S3_BUCKET: ${S3_BUCKET:-}
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
 
 services:
   web:
@@ -93,8 +99,6 @@ services:
       PORT: "3000"
     depends_on:
       redis:
-        condition: service_healthy
-      postgres:
         condition: service_healthy
     networks:
       - default
@@ -120,8 +124,6 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-      postgres:
-        condition: service_healthy
       # Ensures the shared image is built (by the web service) first
       web:
         condition: service_started
@@ -138,30 +140,11 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-      postgres:
-        condition: service_healthy
       web:
         condition: service_started
     networks:
       - default
       - dokploy-network
-
-  postgres:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-omnichannel}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB:-omnichannel}
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-omnichannel} -d ${POSTGRES_DB:-omnichannel}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    networks:
-      - default
 
   redis:
     image: redis:7-alpine
@@ -179,7 +162,6 @@ services:
       - default
 
 volumes:
-  postgres-data:
   redis-data:
 
 networks:
