@@ -352,6 +352,38 @@ export const workspaceService = {
     return { workspaceId: invitation.workspaceId, alreadyMember: false as const };
   },
 
+  /**
+   * Pending, unexpired invitations addressed to this user's own email.
+   * Used to route newly signed-up invitees to their invitation instead of
+   * the create-a-workspace onboarding. The token is included so the client
+   * can accept through the normal token flow — it is only ever returned to
+   * the authenticated owner of the invited email address.
+   */
+  async listPendingInvitationsForUser(userId: string) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { email: true },
+    });
+    if (!user) throw AppError.unauthorized("You must be signed in");
+    return prisma.invitation.findMany({
+      where: {
+        email: { equals: user.email, mode: "insensitive" },
+        status: "PENDING",
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        role: true,
+        token: true,
+        expiresAt: true,
+        createdAt: true,
+        workspace: { select: { id: true, name: true } },
+        invitedBy: { select: { name: true } },
+      },
+    });
+  },
+
   async updateMemberRole(
     actorId: string,
     workspaceId: string,

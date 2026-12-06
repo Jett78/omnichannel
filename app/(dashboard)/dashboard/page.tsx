@@ -33,7 +33,12 @@ export default async function DashboardPage() {
   if (!user) redirect("/api/session-expired");
 
   const workspaces = await workspaceService.listWorkspacesForUser(user.id);
-  if (workspaces.length === 0) redirect("/onboarding");
+  if (workspaces.length === 0) {
+    // An invitee who just signed up has no workspace yet — send them to
+    // their pending invitation, not the create-a-workspace onboarding.
+    const pendingInvitations = await workspaceService.listPendingInvitationsForUser(user.id);
+    redirect(pendingInvitations.length > 0 ? "/accept-invite" : "/onboarding");
+  }
 
   const active = await getActiveWorkspace(user.id);
   if (!active) redirect("/onboarding");
