@@ -1,5 +1,6 @@
 import { fireAutomationEvent } from "@/lib/automation-hook";
 import { AppError } from "@/lib/errors";
+import { parseNotificationPreferences } from "@/lib/notification-preferences";
 import { prisma } from "@/lib/prisma";
 import { emitToWorkspace, emitToWorkspaceAndConversation } from "@/lib/realtime";
 import { requireWorkspacePermission } from "@/lib/workspace-auth";
@@ -450,17 +451,23 @@ export const conversationService = {
         },
       });
       if (assigneeId && assigneeId !== actorUserId) {
-        await tx.notification.create({
-          data: {
-            workspaceId,
-            userId: assigneeId,
-            type: "ASSIGNMENT",
-            title: "You were assigned a conversation",
-            body: `Conversation with ${row.contact.displayName}`,
-            entity: "Conversation",
-            entityId: conversationId,
-          },
+        const assignee = await tx.user.findUnique({
+          where: { id: assigneeId },
+          select: { notificationPreferences: true },
         });
+        if (parseNotificationPreferences(assignee?.notificationPreferences).assigned) {
+          await tx.notification.create({
+            data: {
+              workspaceId,
+              userId: assigneeId,
+              type: "ASSIGNMENT",
+              title: "You were assigned a conversation",
+              body: `Conversation with ${row.contact.displayName}`,
+              entity: "Conversation",
+              entityId: conversationId,
+            },
+          });
+        }
       }
     });
 
@@ -604,17 +611,26 @@ export const conversationService = {
     });
     if (mentionedIds.length > 0) {
       const name = await actorName(actorUserId);
-      await prisma.notification.createMany({
-        data: mentionedIds.map((userId) => ({
-          workspaceId,
-          userId,
-          type: "MENTION" as const,
-          title: `${name} mentioned you in a note`,
-          body: `Conversation with ${conversation.contact.displayName}`,
-          entity: "Conversation",
-          entityId: conversationId,
-        })),
+      const mentionedUsers = await prisma.user.findMany({
+        where: { id: { in: mentionedIds } },
+        select: { id: true, notificationPreferences: true },
       });
+      const enabledIds = mentionedUsers
+        .filter((user) => parseNotificationPreferences(user.notificationPreferences).mentioned)
+        .map((user) => user.id);
+      if (enabledIds.length > 0) {
+        await prisma.notification.createMany({
+          data: enabledIds.map((userId) => ({
+            workspaceId,
+            userId,
+            type: "MENTION" as const,
+            title: `${name} mentioned you in a note`,
+            body: `Conversation with ${conversation.contact.displayName}`,
+            entity: "Conversation",
+            entityId: conversationId,
+          })),
+        });
+      }
     }
     const unified = toUnifiedMessage({
       ...created,

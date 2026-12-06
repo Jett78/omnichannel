@@ -116,6 +116,8 @@ model User {
   email         String   @unique
   emailVerified Boolean  @default(false)
   image         String?
+  /** Settings → Notification preferences (see lib/notification-preferences.ts). */
+  notificationPreferences Json?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 

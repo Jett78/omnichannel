@@ -1,4 +1,9 @@
+import {
+  parseNotificationPreferences,
+  type NotificationPreferences,
+} from "@/lib/notification-preferences";
 import { prisma } from "@/lib/prisma";
+import type { NotificationPreferencesUpdate } from "@/lib/validations";
 
 /**
  * Phase 13E — notifications.
@@ -34,7 +39,48 @@ async function adminUserIds(workspaceId: string): Promise<string[]> {
   return members.map((m) => m.userId);
 }
 
+async function loadPreferences(userId: string): Promise<NotificationPreferences> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { notificationPreferences: true },
+  });
+  return parseNotificationPreferences(user?.notificationPreferences);
+}
+
+/** Keep only the users who have the given preference category enabled. */
+async function filterByPreference(
+  userIds: string[],
+  key: keyof NotificationPreferences,
+): Promise<string[]> {
+  if (userIds.length === 0) return [];
+  const users = await prisma.user.findMany({
+    where: { id: { in: userIds } },
+    select: { id: true, notificationPreferences: true },
+  });
+  return users
+    .filter((user) => parseNotificationPreferences(user.notificationPreferences)[key])
+    .map((user) => user.id);
+}
+
 export const notificationService = {
+  /** The user's notification preferences (defaults applied). */
+  async getPreferences(userId: string): Promise<NotificationPreferences> {
+    return loadPreferences(userId);
+  },
+
+  /** Merge a partial update into the user's stored preferences. */
+  async updatePreferences(
+    userId: string,
+    patch: NotificationPreferencesUpdate,
+  ): Promise<NotificationPreferences> {
+    const next = { ...(await loadPreferences(userId)), ...patch };
+    await prisma.user.update({
+      where: { id: userId },
+      data: { notificationPreferences: next },
+    });
+    return next;
+  },
+
   /** A customer started a new conversation → tell owners/admins. */
   async notifyNewConversation(workspaceId: string, conversationId: string): Promise<void> {
     try {
@@ -46,7 +92,7 @@ export const notificationService = {
         },
       });
       if (!conversation) return;
-      const targets = await adminUserIds(workspaceId);
+      const targets = await filterByPreference(await adminUserIds(workspaceId), "unassigned");
       if (targets.length === 0) return;
       await prisma.notification.createMany({
         data: targets.map((userId) => ({
@@ -84,7 +130,7 @@ export const notificationService = {
       if (!conversation) return;
       const targets = conversation.assigneeId
         ? [conversation.assigneeId]
-        : await adminUserIds(workspaceId);
+        : await filterByPreference(await adminUserIds(workspaceId), "unassigned");
       if (targets.length === 0) return;
       const body = preview?.trim() ? preview.trim().slice(0, 140) : "Sent a new message";
       await prisma.notification.createMany({

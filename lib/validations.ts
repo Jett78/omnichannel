@@ -50,6 +50,13 @@ export const inviteMemberSchema = z.object({
 });
 export type InviteMemberInput = z.infer<typeof inviteMemberSchema>;
 
+export const notificationPreferencesUpdateSchema = z.object({
+  assigned: z.boolean().optional(),
+  mentioned: z.boolean().optional(),
+  unassigned: z.boolean().optional(),
+});
+export type NotificationPreferencesUpdate = z.infer<typeof notificationPreferencesUpdateSchema>;
+
 export const updateMemberRoleSchema = z.object({
   role: z.enum(["OWNER", "ADMIN", "AGENT", "VIEWER"]),
 });

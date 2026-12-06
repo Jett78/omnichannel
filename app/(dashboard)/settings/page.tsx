@@ -11,6 +11,7 @@ import { WorkspaceSettings } from "@/features/settings/workspace-settings";
 import { getActiveWorkspace } from "@/lib/active-workspace";
 import { getCurrentUser } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
+import { notificationService } from "@/services/notification.service";
 import { outgoingWebhookService } from "@/services/outgoing-webhook.service";
 import { storeConnectionService } from "@/services/store.service";
 import { workspaceService } from "@/services/workspace.service";
@@ -43,6 +44,8 @@ export default async function SettingsPage() {
     .get(user.id, active.id)
     .catch(() => null);
 
+  const notificationPreferences = await notificationService.getPreferences(user.id);
+
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
@@ -70,7 +73,7 @@ export default async function SettingsPage() {
         canManage={canManage}
       />
 
-      <NotificationPreferences />
+      <NotificationPreferences initial={notificationPreferences} />
 
       <Card className="border-destructive/40">
         <CardHeader>
