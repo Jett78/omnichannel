@@ -19,7 +19,7 @@ export function AppShell({
   workspaces = [],
   activeWorkspaceId = null,
   notifications = [],
-  inboxOpenCount = 0,
+  inboxUnreadCount = 0,
   searchContacts = [],
   searchConversations = [],
 }: {
@@ -28,7 +28,7 @@ export function AppShell({
   workspaces?: WorkspaceOption[];
   activeWorkspaceId?: string | null;
   notifications?: HeaderNotification[];
-  inboxOpenCount?: number;
+  inboxUnreadCount?: number;
   searchContacts?: HeaderSearchContact[];
   searchConversations?: HeaderSearchConversation[];
 }) {
@@ -66,7 +66,7 @@ export function AppShell({
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspaceId}
         user={user}
-        inboxOpenCount={inboxOpenCount}
+        inboxUnreadCount={inboxUnreadCount}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebar}
         className="sticky top-0 hidden h-screen lg:flex"
@@ -103,7 +103,7 @@ export function AppShell({
             workspaces={workspaces}
             activeWorkspaceId={activeWorkspaceId}
             user={user}
-            inboxOpenCount={inboxOpenCount}
+            inboxUnreadCount={inboxUnreadCount}
             className="h-full shadow-xl"
             onNavigate={() => setMobileOpen(false)}
           />

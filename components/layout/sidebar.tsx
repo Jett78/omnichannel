@@ -37,7 +37,7 @@ export function Sidebar({
   workspaces = [],
   activeWorkspaceId = null,
   user,
-  inboxOpenCount = 0,
+  inboxUnreadCount = 0,
   className,
   onNavigate,
   collapsed = false,
@@ -46,8 +46,8 @@ export function Sidebar({
   workspaces?: WorkspaceOption[];
   activeWorkspaceId?: string | null;
   user?: { name: string; email: string };
-  /** Real count of OPEN conversations in the active workspace. */
-  inboxOpenCount?: number;
+  /** Total unread messages across OPEN conversations in the active workspace. */
+  inboxUnreadCount?: number;
   className?: string;
   onNavigate?: () => void;
   /** Icon-rail mode (desktop only): icons with tooltips, no labels. */
@@ -165,12 +165,20 @@ export function Sidebar({
               >
                 {item.label}
               </span>
-              {isInbox && collapsed && inboxOpenCount > 0 ? (
+              {isInbox && !collapsed && inboxUnreadCount > 0 ? (
+                <span
+                  className="bg-brand text-brand-foreground flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-bold"
+                  title={`${inboxUnreadCount} unread messages`}
+                >
+                  {inboxUnreadCount > 99 ? "99+" : inboxUnreadCount}
+                </span>
+              ) : null}
+              {isInbox && collapsed && inboxUnreadCount > 0 ? (
                 <span
                   className="bg-brand text-brand-foreground absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold"
-                  title={`${inboxOpenCount} open conversations`}
+                  title={`${inboxUnreadCount} unread messages`}
                 >
-                  {inboxOpenCount > 99 ? "99+" : inboxOpenCount}
+                  {inboxUnreadCount > 99 ? "99+" : inboxUnreadCount}
                 </span>
               ) : null}
             </Link>

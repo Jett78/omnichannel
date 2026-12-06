@@ -16,7 +16,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   if (!user) redirect("/api/session-expired");
 
   const activeWorkspace = await getActiveWorkspace(user.id);
-  const [workspaces, notifications, inboxOpenCount, searchContacts, searchConversations] =
+  const [workspaces, notifications, inboxUnreadCount, searchContacts, searchConversations] =
     await Promise.all([
       workspaceService.listWorkspacesForUser(user.id),
       prisma.notification.findMany({
@@ -25,9 +25,12 @@ export default async function DashboardLayout({ children }: { children: ReactNod
         take: 10,
       }),
       activeWorkspace
-        ? prisma.conversation.count({
-            where: { workspaceId: activeWorkspace.id, status: "OPEN" },
-          })
+        ? prisma.conversation
+            .aggregate({
+              where: { workspaceId: activeWorkspace.id, status: "OPEN" },
+              _sum: { unreadCount: true },
+            })
+            .then((result) => result._sum.unreadCount ?? 0)
         : Promise.resolve(0),
       // Real rows for the header ⌘K search (contacts + recent threads).
       activeWorkspace
@@ -59,7 +62,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   return (
     <AppShell
       user={{ name: user.name, email: user.email }}
-      inboxOpenCount={inboxOpenCount}
+      inboxUnreadCount={inboxUnreadCount}
       searchContacts={searchContacts.map((c) => ({
         id: c.id,
         name: c.displayName,
