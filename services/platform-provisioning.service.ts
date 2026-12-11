@@ -1,0 +1,315 @@
+import { randomBytes } from "node:crypto";
+
+import { getEnv } from "@/lib/env";
+import { AppError } from "@/lib/errors";
+import { sendSetPasswordEmail } from "@/lib/mail";
+import { logPlatformAction, type PlatformAdmin } from "@/lib/platform-admin";
+import { prisma } from "@/lib/prisma";
+import {
+  createAdminUserSchema,
+  createOrganizationSchema,
+  createOrganizationWorkspaceSchema,
+  type CreateAdminUserInput,
+  type CreateOrganizationInput,
+  type CreateOrganizationWorkspaceInput,
+} from "@/lib/validations";
+import { slugify, uniqueOrganizationSlug, workspaceService } from "@/services/workspace.service";
+
+/**
+ * Platform provisioning (Phase B) — everything the superadmin does to
+ * onboard a customer, in one place:
+ *
+ *   createOrganization → createUserByAdmin (set-password email)
+ *                      → createWorkspaceForOrganization (owner = user)
+ *
+ * Self-serve sign-up is closed (see validateUserInfo in lib/auth.ts),
+ * so this service plus workspace invitations are the only ways an
+ * account comes to exist. Every action writes a PlatformAuditLog row.
+ *
+ * Callers MUST have passed requirePlatformAdminApi/Page first — the
+ * `admin` argument is the already-verified actor, used for audit.
+ */
+
+/** Set-password links live 7 days, like workspace invitations. */
+const SET_PASSWORD_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export const platformProvisioningService = {
+  async listOrganizations() {
+    const organizations = await prisma.organization.findMany({
+      orderBy: { createdAt: "asc" },
+      include: {
+        workspaces: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            createdAt: true,
+            _count: { select: { members: true, channels: true } },
+          },
+          orderBy: { createdAt: "asc" },
+        },
+      },
+    });
+    // Distinct members across the organization's workspaces.
+    const memberCounts = await prisma.workspaceMember.groupBy({
+      by: ["workspaceId"],
+      _count: { userId: true },
+    });
+    const membersByWorkspace = new Map(memberCounts.map((row) => [row.workspaceId, row._count.userId]));
+    return organizations.map((organization) => ({
+      id: organization.id,
+      name: organization.name,
+      slug: organization.slug,
+      createdAt: organization.createdAt,
+      workspaceCount: organization.workspaces.length,
+      memberCount: organization.workspaces.reduce(
+        (total, workspace) => total + (membersByWorkspace.get(workspace.id) ?? 0),
+        0,
+      ),
+      workspaces: organization.workspaces.map((workspace) => ({
+        id: workspace.id,
+        name: workspace.name,
+        slug: workspace.slug,
+        createdAt: workspace.createdAt,
+        memberCount: workspace._count.members,
+        channelCount: workspace._count.channels,
+      })),
+    }));
+  },
+
+  async createOrganization(admin: PlatformAdmin, rawInput: CreateOrganizationInput) {
+    const input = createOrganizationSchema.parse(rawInput);
+    const slug = await uniqueOrganizationSlug(prisma, slugify(input.name));
+    const organization = await prisma.organization.create({
+      data: { name: input.name, slug },
+    });
+    await logPlatformAction(admin, "organization.created", {
+      targetType: "organization",
+      targetId: organization.id,
+      metadata: { name: organization.name, slug: organization.slug },
+    });
+    return organization;
+  },
+
+  /**
+   * Create a workspace under an organization with an existing user as
+   * OWNER. Reuses workspaceService.createWorkspace (slug dedupe,
+   * membership, workspace audit row) with the organization pinned.
+   */
+  async createWorkspaceForOrganization(
+    admin: PlatformAdmin,
+    organizationId: string,
+    rawInput: CreateOrganizationWorkspaceInput,
+  ) {
+    const input = createOrganizationWorkspaceSchema.parse(rawInput);
+    const organization = await prisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { id: true, name: true },
+    });
+    if (!organization) throw AppError.notFound("Organization not found");
+    const owner = await prisma.user.findUnique({
+      where: { id: input.ownerUserId },
+      select: { id: true, email: true },
+    });
+    if (!owner) throw AppError.badRequest("The selected owner does not exist");
+
+    const workspace = await workspaceService.createWorkspace(
+      owner.id,
+      { name: input.name },
+      organization.id,
+    );
+    await logPlatformAction(admin, "workspace.created", {
+      targetType: "workspace",
+      targetId: workspace.id,
+      metadata: {
+        name: workspace.name,
+        slug: workspace.slug,
+        organizationId: organization.id,
+        organizationName: organization.name,
+        ownerUserId: owner.id,
+        ownerEmail: owner.email,
+      },
+    });
+    return workspace;
+  },
+
+  async listWorkspaces() {
+    const workspaces = await prisma.workspace.findMany({
+      orderBy: { createdAt: "asc" },
+      include: {
+        organization: { select: { id: true, name: true, slug: true } },
+        members: {
+          where: { role: "OWNER" },
+          select: { user: { select: { id: true, email: true, name: true } } },
+          orderBy: { createdAt: "asc" },
+          take: 1,
+        },
+        _count: { select: { members: true, channels: true } },
+      },
+    });
+    return workspaces.map((workspace) => ({
+      id: workspace.id,
+      name: workspace.name,
+      slug: workspace.slug,
+      createdAt: workspace.createdAt,
+      organization: workspace.organization,
+      owner: workspace.members[0]?.user ?? null,
+      memberCount: workspace._count.members,
+      channelCount: workspace._count.channels,
+    }));
+  },
+
+  async listUsers() {
+    const users = await prisma.user.findMany({
+      orderBy: { createdAt: "asc" },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        emailVerified: true,
+        isPlatformAdmin: true,
+        createdAt: true,
+        _count: { select: { memberships: true } },
+        accounts: {
+          where: { providerId: "credential" },
+          select: { password: true },
+          take: 1,
+        },
+      },
+    });
+    return users.map((user) => ({
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      emailVerified: user.emailVerified,
+      isPlatformAdmin: user.isPlatformAdmin,
+      createdAt: user.createdAt,
+      workspaceCount: user._count.memberships,
+      // Admin-created users have no credential account until they set
+      // a password — that is exactly who "resend set-password" is for.
+      hasPassword: Boolean(user.accounts[0]?.password),
+    }));
+  },
+
+  /**
+   * Create a customer account with NO password and email a
+   * set-password link.
+   *
+   * The User row is written directly (not through Better Auth sign-up,
+   * which the validateUserInfo gate in lib/auth.ts now rejects for
+   * anyone without a pending invitation). The link reuses Better
+   * Auth's reset-password machinery: a Verification row
+   * `reset-password:<token>` → userId, consumed by POST
+   * /api/auth/reset-password, which creates the credential account on
+   * first use (verified in better-auth 1.7.25 resetCredentialPassword)
+   * and — via onPasswordReset — marks the email verified, since
+   * receiving the link proves ownership.
+   */
+  async createUserByAdmin(admin: PlatformAdmin, rawInput: CreateAdminUserInput) {
+    const input = createAdminUserSchema.parse(rawInput);
+    const email = input.email.toLowerCase();
+    const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+    if (existing) {
+      throw AppError.badRequest(`An account with email ${email} already exists`);
+    }
+    const user = await prisma.user.create({
+      data: { name: input.name, email, emailVerified: false },
+    });
+    // The account exists even if mail delivery fails — surface that
+    // honestly (emailSent:false) instead of 500ing; the admin can
+    // resend from the Users page.
+    let emailSent = true;
+    try {
+      await this.sendSetPasswordLink(user);
+    } catch (error) {
+      emailSent = false;
+      console.error(`[provisioning] set-password email failed for ${user.email}`, error);
+    }
+    await logPlatformAction(admin, "user.created", {
+      targetType: "user",
+      targetId: user.id,
+      metadata: { email: user.email, name: user.name, emailSent },
+    });
+    return { id: user.id, name: user.name, email: user.email, emailSent };
+  },
+
+  /** Fresh set-password link for a user who never set one. */
+  async resendSetPassword(admin: PlatformAdmin, userId: string) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        accounts: {
+          where: { providerId: "credential" },
+          select: { password: true },
+          take: 1,
+        },
+      },
+    });
+    if (!user) throw AppError.notFound("User not found");
+    if (user.accounts[0]?.password) {
+      throw AppError.badRequest(
+        "This user has already set a password — they can use Forgot password instead",
+      );
+    }
+    await this.sendSetPasswordLink(user);
+    await logPlatformAction(admin, "user.set_password_resent", {
+      targetType: "user",
+      targetId: user.id,
+      metadata: { email: user.email },
+    });
+    return { id: user.id, email: user.email };
+  },
+
+  async sendSetPasswordLink(user: { id: string; name: string; email: string }): Promise<void> {
+    const token = randomBytes(32).toString("base64url");
+    await prisma.verification.create({
+      data: {
+        identifier: `reset-password:${token}`,
+        value: user.id,
+        expiresAt: new Date(Date.now() + SET_PASSWORD_TOKEN_TTL_MS),
+      },
+    });
+    const url = `${getEnv().APP_URL}/reset-password?token=${encodeURIComponent(token)}`;
+    await sendSetPasswordEmail(user.email, url, user.name);
+  },
+
+  /**
+   * Grant/revoke the platform-admin flag. The last remaining admin
+   * can never be revoked (same guard as scripts/make-platform-admin.ts)
+   * so the console can't lock itself out.
+   */
+  async setPlatformAdmin(admin: PlatformAdmin, userId: string, isPlatformAdmin: boolean) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, isPlatformAdmin: true },
+    });
+    if (!user) throw AppError.notFound("User not found");
+    if (user.isPlatformAdmin === isPlatformAdmin) {
+      return { id: user.id, email: user.email, isPlatformAdmin: user.isPlatformAdmin };
+    }
+    if (!isPlatformAdmin) {
+      const adminCount = await prisma.user.count({ where: { isPlatformAdmin: true } });
+      if (adminCount <= 1) {
+        throw AppError.badRequest("Cannot revoke the last platform admin");
+      }
+    }
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: { isPlatformAdmin },
+      select: { id: true, email: true, isPlatformAdmin: true },
+    });
+    await logPlatformAction(
+      admin,
+      isPlatformAdmin ? "platform_admin.granted" : "platform_admin.revoked",
+      {
+        targetType: "user",
+        targetId: user.id,
+        metadata: { email: user.email, via: "admin-console" },
+      },
+    );
+    return updated;
+  },
+};

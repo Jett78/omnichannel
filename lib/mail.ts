@@ -111,6 +111,22 @@ export async function sendResetPasswordEmail(to: string, url: string): Promise<v
   });
 }
 
+/**
+ * Set-password email for an account the platform superadmin created
+ * (Phase B provisioning). The link is Better Auth's reset-password
+ * flow; receiving it also verifies the address (see onPasswordReset
+ * in lib/auth.ts).
+ */
+export async function sendSetPasswordEmail(to: string, url: string, name: string): Promise<void> {
+  await sendMail({
+    to,
+    subject: "Your Unified Inbox account is ready — set your password",
+    url,
+    buttonLabel: "Set my password",
+    text: `Hi ${name}, Nepal Tech has created a Unified Inbox account for you. Open the link below to set your password and sign in — it expires in 7 days. If you weren't expecting this, ignore this email.`,
+  });
+}
+
 export async function sendInvitationEmail(
   to: string,
   url: string,

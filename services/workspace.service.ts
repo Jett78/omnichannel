@@ -20,7 +20,7 @@ import {
   type UpdateWorkspaceInput,
 } from "@/lib/validations";
 import { requireWorkspaceMembership, requireWorkspacePermission } from "@/lib/workspace-auth";
-import type { Role } from "@/generated/prisma/client";
+import type { Prisma, Role } from "@/generated/prisma/client";
 
 /**
  * Workspace service — the tenant root (Phase 2).
@@ -30,7 +30,7 @@ import type { Role } from "@/generated/prisma/client";
  * on its own is never trusted.
  */
 
-function slugify(name: string): string {
+export function slugify(name: string): string {
   const base = name
     .toLowerCase()
     .trim()
@@ -84,6 +84,22 @@ async function uniqueSlug(base: string): Promise<string> {
   return candidate;
 }
 
+/** Organization slug dedupe (Phase B) — same scheme as workspace slugs. */
+export async function uniqueOrganizationSlug(
+  client: Prisma.TransactionClient | typeof prisma,
+  base: string,
+): Promise<string> {
+  let candidate = base;
+  let suffix = 2;
+  while (
+    await client.organization.findUnique({ where: { slug: candidate }, select: { id: true } })
+  ) {
+    candidate = `${base.slice(0, 44)}-${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
 async function countOwners(workspaceId: string): Promise<number> {
   return prisma.workspaceMember.count({ where: { workspaceId, role: "OWNER" } });
 }
@@ -103,13 +119,34 @@ export const workspaceService = {
     return this.listWorkspacesForUser(userId);
   },
 
-  /** Create a workspace; creator becomes OWNER. Slug auto-generated + deduped. */
-  async createWorkspace(userId: string, rawInput: CreateWorkspaceData) {
+  /**
+   * Create a workspace; the given user becomes OWNER. Slug
+   * auto-generated + deduped.
+   *
+   * Phase B: every workspace belongs to an Organization. Provisioning
+   * passes organizationId explicitly; when omitted (platform admin
+   * creating directly, tests, seed-style flows) a dedicated
+   * organization is created for the workspace in the same transaction,
+   * mirroring the migration backfill.
+   */
+  async createWorkspace(
+    userId: string,
+    rawInput: CreateWorkspaceData,
+    organizationId?: string,
+  ) {
     const input = createWorkspaceSchema.parse(rawInput);
     const slug = await uniqueSlug(input.slug ? slugify(input.slug) : slugify(input.name));
     const workspace = await prisma.$transaction(async (tx) => {
+      let orgId = organizationId;
+      if (!orgId) {
+        const organization = await tx.organization.create({
+          data: { name: input.name, slug: await uniqueOrganizationSlug(tx, slug) },
+        });
+        orgId = organization.id;
+      }
       const created = await tx.workspace.create({
         data: {
+          organizationId: orgId,
           name: input.name,
           slug,
           timezone: input.timezone,

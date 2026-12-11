@@ -20,20 +20,21 @@ import { LogoutButton } from "@/components/layout/logout-button";
 import { cn } from "@/lib/utils";
 
 /**
- * Superadmin console navigation (Phase A). Only Overview exists so
- * far; the remaining sections are listed disabled with the phase that
- * will build them, so the console shape is visible without linking to
- * routes that do not exist yet.
+ * Superadmin console navigation. Overview (Phase A) and provisioning
+ * (Phase B: Organizations, Users, Workspaces, Audit log) are live;
+ * Plans/Subscriptions (Phase C) and Usage (Phase D) stay disabled
+ * with their phase, so the console shape is visible without linking
+ * to routes that do not exist yet.
  */
 const NAV_ITEMS = [
   { href: "/admin", label: "Overview", icon: LayoutDashboard, phase: null },
-  { href: "/admin/organizations", label: "Organizations", icon: Building2, phase: "B" },
-  { href: "/admin/users", label: "Users", icon: Users, phase: "B" },
-  { href: "/admin/workspaces", label: "Workspaces", icon: Layers, phase: "B" },
+  { href: "/admin/organizations", label: "Organizations", icon: Building2, phase: null },
+  { href: "/admin/users", label: "Users", icon: Users, phase: null },
+  { href: "/admin/workspaces", label: "Workspaces", icon: Layers, phase: null },
   { href: "/admin/plans", label: "Plans", icon: CreditCard, phase: "C" },
   { href: "/admin/subscriptions", label: "Subscriptions", icon: Receipt, phase: "C" },
   { href: "/admin/usage", label: "Usage", icon: BarChart3, phase: "D" },
-  { href: "/admin/audit", label: "Audit log", icon: ScrollText, phase: "B" },
+  { href: "/admin/audit", label: "Audit log", icon: ScrollText, phase: null },
 ] as const;
 
 export function AdminSidebar({ admin }: { admin: { name: string; email: string } }) {
@@ -72,7 +73,10 @@ export function AdminSidebar({ admin }: { admin: { name: string; email: string }
               </span>
             );
           }
-          const active = pathname === item.href;
+          const active =
+            item.href === "/admin"
+              ? pathname === "/admin"
+              : pathname === item.href || pathname.startsWith(`${item.href}/`);
           return (
             <Link
               key={item.href}

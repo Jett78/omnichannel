@@ -42,8 +42,38 @@ async function expectThrows(name: string, fn: () => Promise<unknown>): Promise<v
   }
 }
 
+let inviteFixtureWorkspaceId: string | null = null;
+const createdOrganizationIds: string[] = [];
+
 async function signUp(label: string): Promise<{ id: string; email: string }> {
   const email = `phase2-${label}-${runId}@test.local`;
+  // Phase B closed self-serve sign-up: only pending invitees may
+  // create an account, so seed an invitation before signing up.
+  if (!inviteFixtureWorkspaceId) {
+    const organization = await prisma.organization.create({
+      data: { name: `Phase2 Invite Org ${runId}`, slug: `phase2-invite-org-${runId}` },
+    });
+    createdOrganizationIds.push(organization.id);
+    const workspace = await prisma.workspace.create({
+      data: {
+        organizationId: organization.id,
+        name: `Phase2 Invite Workspace ${runId}`,
+        slug: `phase2-invite-workspace-${runId}`,
+      },
+    });
+    inviteFixtureWorkspaceId = workspace.id;
+    createdWorkspaceIds.push(workspace.id);
+  }
+  await prisma.invitation.create({
+    data: {
+      workspaceId: inviteFixtureWorkspaceId,
+      email,
+      role: "AGENT",
+      token: `phase2-invite-${label}-${runId}`,
+      status: "PENDING",
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    },
+  });
   const result = await auth.api.signUpEmail({
     body: { name: `Phase2 ${label}`, email, password: PASSWORD },
   });
@@ -60,6 +90,7 @@ async function main(): Promise<void> {
   const wa = await workspaceService.createWorkspace(userA.id, { name: `WA ${runId}` });
   const wb = await workspaceService.createWorkspace(userB.id, { name: `WB ${runId}` });
   createdWorkspaceIds.push(wa.id, wb.id);
+  createdOrganizationIds.push(wa.organizationId, wb.organizationId);
   pass("setup: users A/B signed up via Better Auth, workspaces WA/WB created");
 
   // Sanity: owners CAN access their own workspace.
@@ -238,6 +269,7 @@ async function main(): Promise<void> {
 
   // ── Cleanup ──────────────────────────────────────────────────────────
   await prisma.workspace.deleteMany({ where: { id: { in: createdWorkspaceIds } } });
+  await prisma.organization.deleteMany({ where: { id: { in: createdOrganizationIds } } });
   await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
   console.log("\nCleanup done (workspaces + users deleted).");
 

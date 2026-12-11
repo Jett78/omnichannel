@@ -194,15 +194,35 @@ model Verification {
   @@index([identifier])
 }
 
-model Workspace {
+/**
+ * Customer organization (Phase B): the billing/provisioning unit above
+ * Workspace. A subscription will attach here in Phase C; for now it is
+ * created by the platform superadmin, who then creates workspaces under
+ * it. Existing workspaces were backfilled one organization each.
+ */
+model Organization {
   id        String   @id @default(cuid())
   name      String
   slug      String   @unique
-  timezone  String   @default("Asia/Kathmandu")
-  settings  Json?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  workspaces Workspace[]
+}
+
+model Workspace {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  slug           String   @unique
+  timezone       String   @default("Asia/Kathmandu")
+  settings       Json?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Restrict, not Cascade: deleting an organization must never silently
+  // delete its workspaces (and every conversation in them).
+  organization  Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   members       WorkspaceMember[]
   teams         Team[]
   channels      Channel[]
@@ -223,6 +243,8 @@ model Workspace {
   assignments   ConversationAssignment[]
   notifications Notification[]
   oauthSessions OAuthConnectionSession[]
+
+  @@index([organizationId])
 }
 
 model Team {

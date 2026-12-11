@@ -396,3 +396,27 @@ export const aiActionSchema = z.object({
   target: z.string().max(40).optional(),
 });
 export type AiActionInput = z.infer<typeof aiActionSchema>;
+
+// ─── Platform admin provisioning (Phase B) ────────────────────────────────
+
+export const createOrganizationSchema = z.object({
+  name: z.string().trim().min(2, "Organization name must be at least 2 characters").max(80),
+});
+export type CreateOrganizationInput = z.infer<typeof createOrganizationSchema>;
+
+export const createAdminUserSchema = z.object({
+  name: z.string().trim().min(2, "Name must be at least 2 characters").max(100),
+  email: z.email("Enter a valid email address"),
+});
+export type CreateAdminUserInput = z.infer<typeof createAdminUserSchema>;
+
+export const createOrganizationWorkspaceSchema = z.object({
+  name: z.string().trim().min(2, "Workspace name must be at least 2 characters").max(80),
+  ownerUserId: z.string().min(1, "Choose a workspace owner"),
+});
+export type CreateOrganizationWorkspaceInput = z.infer<typeof createOrganizationWorkspaceSchema>;
+
+export const setPlatformAdminSchema = z.object({
+  isPlatformAdmin: z.boolean(),
+});
+export type SetPlatformAdminInput = z.infer<typeof setPlatformAdminSchema>;

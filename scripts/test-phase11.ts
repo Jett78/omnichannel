@@ -66,6 +66,7 @@ async function main(): Promise<void> {
   const agent = agentSignUp.user;
   const workspace = await prisma.workspace.create({
     data: {
+      organization: { create: { name: "P11 Workspace", slug: `p11-${stamp}` } },
       name: "P11 Workspace",
       slug: `p11-${stamp}`,
       members: {

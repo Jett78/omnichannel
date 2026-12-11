@@ -188,12 +188,13 @@ export function LoginForm({
           <span className="text-muted-foreground text-xs">New to Unified Inbox?</span>
           <span className="bg-border h-px flex-1" />
         </div>
-        <p className="text-center text-sm">
+        <p className="text-muted-foreground text-center text-sm">
+          Accounts are created by Nepal Tech.{" "}
           <Link
-            href={nextPath ? `/register?next=${encodeURIComponent(nextPath)}` : "/register"}
+            href="/register"
             className="text-primary font-semibold underline-offset-4 hover:underline"
           >
-            Create an account
+            How to get started
           </Link>
         </p>
       </form>

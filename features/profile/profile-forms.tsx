@@ -225,9 +225,10 @@ export function ProfileForms({
         <CardContent>
           {workspaces.length === 0 ? (
             <p className="text-muted-foreground text-sm">
-              You don&apos;t belong to any workspace yet.{" "}
+              You don&apos;t belong to any workspace yet — Nepal Tech sets workspaces up for
+              customers.{" "}
               <Link href="/onboarding" className="text-primary font-medium hover:underline">
-                Create your first workspace
+                Check your setup status
               </Link>
               .
             </p>

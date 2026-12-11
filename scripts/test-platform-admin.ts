@@ -97,8 +97,38 @@ async function get(path: string, cookie?: string): Promise<{ status: number; tex
   return { status: res.status, text: await res.text() };
 }
 
+let probeWorkspaceId: string | null = null;
+let probeOrganizationId: string | null = null;
+
 async function main(): Promise<void> {
   console.log(`Platform-admin probe (run ${runId}) against ${BASE}\n`);
+
+  // ── Setup: invitations first (Phase B closed self-serve sign-up;
+  // only pending invitees may create an account) ─────────────────────
+  const organization = await prisma.organization.create({
+    data: { name: `Probe Org ${runId}`, slug: `probe-org-${runId}` },
+  });
+  probeOrganizationId = organization.id;
+  const workspace = await prisma.workspace.create({
+    data: {
+      organizationId: organization.id,
+      name: `Probe Workspace ${runId}`,
+      slug: `probe-workspace-${runId}`,
+    },
+  });
+  probeWorkspaceId = workspace.id;
+  for (const label of ["admin", "user", "evil"]) {
+    await prisma.invitation.create({
+      data: {
+        workspaceId: workspace.id,
+        email: `platform-admin-${label}-${runId}@test.local`,
+        role: "AGENT",
+        token: `probe-invite-${label}-${runId}`,
+        status: "PENDING",
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      },
+    });
+  }
 
   // ── Setup: three accounts via the real sign-up API ──────────────────
   const admin = await signUp("admin");
@@ -202,9 +232,18 @@ main()
     process.exitCode = 1;
   })
   .finally(async () => {
-    // Clean up probe accounts (sessions/accounts cascade).
+    // Clean up probe accounts (sessions/accounts cascade), then the
+    // probe workspace (invitations cascade) and organization.
     await prisma.user
       .deleteMany({ where: { email: { in: createdEmails } } })
       .catch(() => undefined);
+    if (probeWorkspaceId) {
+      await prisma.workspace.delete({ where: { id: probeWorkspaceId } }).catch(() => undefined);
+    }
+    if (probeOrganizationId) {
+      await prisma.organization
+        .delete({ where: { id: probeOrganizationId } })
+        .catch(() => undefined);
+    }
     await prisma.$disconnect();
   });
