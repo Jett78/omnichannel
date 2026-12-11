@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 
+import { assertChannelConnectAllowed } from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { requireWorkspacePermission } from "@/lib/workspace-auth";
@@ -46,6 +47,9 @@ export const websiteChannelService = {
     input: WebsiteChannelInput,
   ): Promise<Channel> {
     await requireWorkspacePermission(actorUserId, workspaceId, "channels.manage");
+    // Phase D: channels.max + lifecycle restriction (each website
+    // channel is a new row, so it always consumes a slot).
+    await assertChannelConnectAllowed(workspaceId, "WEBSITE");
     const websiteToken = `wt_${randomBytes(24).toString("hex")}`;
     const channel = await prisma.channel.create({
       data: {

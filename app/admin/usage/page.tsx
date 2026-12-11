@@ -63,11 +63,11 @@ export default async function AdminUsagePage() {
               ) : null}
             </div>
             <CardDescription>
-              {usage.seats} seat{usage.seats === 1 ? "" : "s"}
+              {usage.seatsWithPending} seat{usage.seatsWithPending === 1 ? "" : "s"} in use
               {usage.pendingInvitations > 0
-                ? ` + ${usage.pendingInvitations} pending invitation${usage.pendingInvitations === 1 ? "" : "s"}`
+                ? ` (${usage.seats} members + ${usage.pendingInvitations} pending invitation${usage.pendingInvitations === 1 ? "" : "s"})`
                 : ""}{" "}
-              · {usage.channelsConnected} of {usage.channelsTotal} channels connected ·{" "}
+              · {usage.channelsCounted} channels counted ({usage.channelsConnected} connected) ·{" "}
               {usage.workspaces} workspace{usage.workspaces === 1 ? "" : "s"}
             </CardDescription>
           </CardHeader>

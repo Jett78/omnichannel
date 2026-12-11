@@ -391,10 +391,25 @@ export const platformPlansService = {
     const input = updateSubscriptionSchema.parse(rawInput);
     const existing = await prisma.subscription.findUnique({ where: { id: subscriptionId } });
     if (!existing) throw AppError.notFound("Subscription not found");
+    // Phase D: manual status changes stamp the lifecycle clock so
+    // the sweep's READ_ONLY → SUSPENDED timing stays honest; entering
+    // PAST_DUE manually starts a fresh 7-day grace.
+    const statusChanged = input.status !== undefined && input.status !== existing.status;
     const updated = await prisma.subscription.update({
       where: { id: subscriptionId },
       data: {
         status: input.status,
+        ...(statusChanged
+          ? {
+              statusChangedAt: new Date(),
+              graceEndsAt:
+                input.status === "PAST_DUE"
+                  ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+                  : input.status === "ACTIVE" || input.status === "TRIALING"
+                    ? null
+                    : undefined,
+            }
+          : {}),
         enforcementMode: input.enforcementMode,
         currentPeriodEnd:
           input.currentPeriodEnd === undefined

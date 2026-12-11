@@ -1,4 +1,12 @@
 import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@/generated/prisma/client";
+
+/**
+ * Read client: the global Prisma client, or a transaction client when
+ * enforcement counts inside the same transaction that creates the row
+ * (Phase D race safety — count + create must see one snapshot).
+ */
+export type EntitlementDbClient = typeof prisma | Prisma.TransactionClient;
 import {
   ENTITLEMENT_KEYS,
   ENTITLEMENT_REGISTRY,
@@ -22,6 +30,8 @@ export interface EffectiveEntitlements {
     currentPeriodEnd: Date | null;
     trialEndsAt: Date | null;
     cancelAtPeriodEnd: boolean;
+    statusChangedAt: Date;
+    graceEndsAt: Date | null;
   } | null;
   plan: { id: string; code: string; version: number; name: string } | null;
   values: Record<EntitlementKey, EntitlementValue>;
@@ -36,8 +46,11 @@ export interface EffectiveEntitlements {
  * row. Plan changes cancel the previous row and create a new one, so
  * history is preserved and "current" stays unambiguous.
  */
-export async function getCurrentSubscription(organizationId: string) {
-  return prisma.subscription.findFirst({
+export async function getCurrentSubscription(
+  organizationId: string,
+  client: EntitlementDbClient = prisma,
+) {
+  return client.subscription.findFirst({
     where: { organizationId, status: { not: "CANCELLED" } },
     orderBy: { createdAt: "desc" },
     include: {
@@ -50,8 +63,9 @@ export async function getCurrentSubscription(organizationId: string) {
 export async function getEffectiveEntitlements(
   organizationId: string,
   workspaceId?: string,
+  client: EntitlementDbClient = prisma,
 ): Promise<EffectiveEntitlements> {
-  const subscription = await getCurrentSubscription(organizationId);
+  const subscription = await getCurrentSubscription(organizationId, client);
 
   const values = {} as Record<EntitlementKey, EntitlementValue>;
   const sources = {} as Record<EntitlementKey, EntitlementSource>;
@@ -82,7 +96,7 @@ export async function getEffectiveEntitlements(
   }
 
   const now = new Date();
-  const overrides = await prisma.entitlementOverride.findMany({
+  const overrides = await client.entitlementOverride.findMany({
     where: {
       organizationId,
       startsAt: { lte: now },
@@ -115,6 +129,8 @@ export async function getEffectiveEntitlements(
           currentPeriodEnd: subscription.currentPeriodEnd,
           trialEndsAt: subscription.trialEndsAt,
           cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+          statusChangedAt: subscription.statusChangedAt,
+          graceEndsAt: subscription.graceEndsAt,
         }
       : null,
     plan: subscription
@@ -136,12 +152,27 @@ export interface OrganizationUsage {
   seats: number;
   /** PENDING invitations across the org's workspaces (future seats). */
   pendingInvitations: number;
+  /**
+   * Seat usage for members.max (Phase D): members + pending
+   * invitations. A pending invite reserves a seat, so enforcement and
+   * the usage report both compare THIS figure against the limit.
+   */
+  seatsWithPending: number;
   channelsConnected: number;
   channelsTotal: number;
+  /**
+   * Channel usage for channels.max (Phase D): every channel in the
+   * org except the dev-only MOCK provider and DISCONNECTED rows.
+   * EXPIRED/ERROR channels still occupy a slot — the account is
+   * connected, just unhealthy; disconnecting frees the slot.
+   */
+  channelsCounted: number;
   workspaces: number;
   teams: number;
   /** AiUsageLog rows in the current calendar month (UTC). */
   aiActionsThisMonth: number;
+  /** Input+output tokens this calendar month (metered rows only). */
+  aiTokensThisMonth: number;
   knowledgeEntries: number;
   knowledgeDocuments: number;
   /** Sum of KnowledgeDocument.sizeBytes (stored at upload time). */
@@ -154,8 +185,9 @@ export interface OrganizationUsage {
 
 export async function getOrganizationUsage(
   organizationId: string,
+  client: EntitlementDbClient = prisma,
 ): Promise<OrganizationUsage> {
-  const workspaces = await prisma.workspace.findMany({
+  const workspaces = await client.workspace.findMany({
     where: { organizationId },
     select: { id: true },
   });
@@ -171,41 +203,54 @@ export async function getOrganizationUsage(
     pendingInvitations,
     channelsConnected,
     channelsTotal,
+    channelsCounted,
     teams,
     aiActionsThisMonth,
+    aiTokens,
     knowledgeEntries,
     knowledgeDocuments,
     storage,
     automationRulesEnabled,
     webhooks,
   ] = await Promise.all([
-    prisma.workspaceMember.findMany({
+    client.workspaceMember.findMany({
       where: inOrg,
       select: { userId: true },
       distinct: ["userId"],
     }),
-    prisma.invitation.count({
+    client.invitation.count({
       where: { ...inOrg, status: "PENDING", expiresAt: { gt: new Date() } },
     }),
-    prisma.channel.count({ where: { ...inOrg, status: "CONNECTED" } }),
-    prisma.channel.count({ where: inOrg }),
-    prisma.team.count({ where: inOrg }),
-    prisma.aiUsageLog.count({ where: { ...inOrg, createdAt: { gte: monthStart } } }),
-    prisma.knowledgeEntry.count({ where: inOrg }),
-    prisma.knowledgeDocument.count({ where: inOrg }),
-    prisma.knowledgeDocument.aggregate({ where: inOrg, _sum: { sizeBytes: true } }),
-    prisma.automationRule.count({ where: { ...inOrg, enabled: true } }),
-    prisma.outgoingWebhook.count({ where: inOrg }),
+    client.channel.count({ where: { ...inOrg, status: "CONNECTED" } }),
+    client.channel.count({ where: inOrg }),
+    client.channel.count({
+      where: { ...inOrg, provider: { not: "MOCK" }, status: { not: "DISCONNECTED" } },
+    }),
+    client.team.count({ where: inOrg }),
+    client.aiUsageLog.count({ where: { ...inOrg, createdAt: { gte: monthStart } } }),
+    client.aiUsageLog.aggregate({
+      where: { ...inOrg, createdAt: { gte: monthStart } },
+      _sum: { inputTokens: true, outputTokens: true },
+    }),
+    client.knowledgeEntry.count({ where: inOrg }),
+    client.knowledgeDocument.count({ where: inOrg }),
+    client.knowledgeDocument.aggregate({ where: inOrg, _sum: { sizeBytes: true } }),
+    client.automationRule.count({ where: { ...inOrg, enabled: true } }),
+    client.outgoingWebhook.count({ where: inOrg }),
   ]);
 
   const usage: OrganizationUsage = {
     seats: seatRows.length,
     pendingInvitations,
+    seatsWithPending: seatRows.length + pendingInvitations,
     channelsConnected,
     channelsTotal,
+    channelsCounted,
     workspaces: workspaceIds.length,
     teams,
     aiActionsThisMonth,
+    aiTokensThisMonth:
+      (aiTokens._sum.inputTokens ?? 0) + (aiTokens._sum.outputTokens ?? 0),
     knowledgeEntries,
     knowledgeDocuments,
     knowledgeStorageBytes: storage._sum.sizeBytes ?? 0,
@@ -214,11 +259,12 @@ export async function getOrganizationUsage(
     byKey: {},
   };
   usage.byKey = {
-    "members.max": usage.seats,
-    "channels.max": usage.channelsConnected,
+    "members.max": usage.seatsWithPending,
+    "channels.max": usage.channelsCounted,
     "workspaces.max": usage.workspaces,
     "teams.max": usage.teams,
     "ai.actions.monthly": usage.aiActionsThisMonth,
+    "ai.tokens.monthly": usage.aiTokensThisMonth,
     "knowledge.entries.max": usage.knowledgeEntries,
     "knowledge.documents.max": usage.knowledgeDocuments,
     "knowledge.storage.bytes": usage.knowledgeStorageBytes,

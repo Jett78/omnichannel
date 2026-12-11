@@ -1,3 +1,8 @@
+import {
+  assertQuota,
+  lockOrganization,
+  resolveWorkspaceEntitlements,
+} from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import {
   extractKnowledgeText,
@@ -124,18 +129,27 @@ export const knowledgeDocumentService = {
       });
       if (!entry) throw AppError.badRequest("That knowledge entry does not exist.");
     }
-    const row = await prisma.knowledgeDocument.create({
-      data: {
-        workspaceId,
-        title: input.title?.trim() || fileName,
-        fileName,
-        mimeType: input.mimeType || "application/octet-stream",
-        sizeBytes: input.bytes.length,
-        data: Uint8Array.from(input.bytes),
-        createdById: actorUserId,
-        ...(input.entryId ? { entryId: input.entryId } : {}),
-      },
-      select: VIEW_SELECT,
+    // Phase D: knowledge.documents.max + knowledge.storage.bytes,
+    // count + create serialized on the org lock. The extraction job
+    // is enqueued after the transaction commits.
+    const { organizationId } = await resolveWorkspaceEntitlements(workspaceId);
+    const row = await prisma.$transaction(async (tx) => {
+      await lockOrganization(tx, organizationId);
+      await assertQuota(workspaceId, "knowledge.documents.max", 1, tx);
+      await assertQuota(workspaceId, "knowledge.storage.bytes", input.bytes.length, tx);
+      return tx.knowledgeDocument.create({
+        data: {
+          workspaceId,
+          title: input.title?.trim() || fileName,
+          fileName,
+          mimeType: input.mimeType || "application/octet-stream",
+          sizeBytes: input.bytes.length,
+          data: Uint8Array.from(input.bytes),
+          createdById: actorUserId,
+          ...(input.entryId ? { entryId: input.entryId } : {}),
+        },
+        select: VIEW_SELECT,
+      });
     });
     await getQueues().knowledge.add("extract", {
       documentId: row.id,

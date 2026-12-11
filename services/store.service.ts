@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
 
+import { requireFeature } from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { isLoopbackIp, isPublicIp } from "@/lib/webhook-url";
@@ -409,6 +410,9 @@ export const storeConnectionService = {
     input: { baseUrl: string; name?: string } & StoreApiShapeInput,
   ): Promise<StoreConnectionView> {
     await requireWorkspacePermission(actorUserId, workspaceId, "workspace.update");
+    // Phase D: storeConnection.enabled. An existing connection keeps
+    // working for product lookup; (re)connecting needs the feature.
+    await requireFeature(workspaceId, "storeConnection.enabled");
     const baseUrl = await validateStoreBaseUrl(input.baseUrl);
     const name = input.name?.trim() || null;
     const existing = await prisma.storeConnection.findUnique({ where: { workspaceId } });

@@ -112,17 +112,28 @@ export interface AiChatMessage {
   content: string;
 }
 
+export interface AiChatResult {
+  text: string;
+  /** Workspace AiConfig provider, or "platform-default" for the env key. */
+  provider: string;
+  model: string;
+  /** Provider-reported usage; null when the response carried none. */
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
 /**
- * One chat completion for a workspace. Throws AiNotConfiguredError
- * when the workspace has no key and no platform default exists, and
- * AiProviderError for any provider/network failure — callers must
- * surface those honestly, never substitute canned text.
+ * One chat completion for a workspace, with metering data (Phase D).
+ * Throws AiNotConfiguredError when the workspace has no key and no
+ * platform default exists, and AiProviderError for any provider/
+ * network failure — callers must surface those honestly, never
+ * substitute canned text.
  */
-export async function aiChat(
+export async function aiChatWithUsage(
   messages: AiChatMessage[],
   workspaceId: string,
   options: { maxTokens?: number; temperature?: number } = {},
-): Promise<string> {
+): Promise<AiChatResult> {
   const config = await resolveAiConfig(workspaceId);
   if (!config) throw new AiNotConfiguredError();
 
@@ -158,8 +169,30 @@ export async function aiChat(
 
   const data = (await response.json().catch(() => null)) as {
     choices?: Array<{ message?: { content?: string } }>;
+    // OpenAI-compatible usage block — Groq, OpenAI, OpenRouter and
+    // Gemini's OpenAI-compatible endpoint all return this shape.
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
   } | null;
   const content = data?.choices?.[0]?.message?.content?.trim();
   if (!content) throw new AiProviderError("AI provider returned an empty response");
-  return content;
+  return {
+    text: content,
+    provider: config.provider ?? "platform-default",
+    model: config.model,
+    inputTokens:
+      typeof data?.usage?.prompt_tokens === "number" ? data.usage.prompt_tokens : null,
+    outputTokens:
+      typeof data?.usage?.completion_tokens === "number"
+        ? data.usage.completion_tokens
+        : null,
+  };
+}
+
+/** Text-only convenience wrapper over aiChatWithUsage. */
+export async function aiChat(
+  messages: AiChatMessage[],
+  workspaceId: string,
+  options: { maxTokens?: number; temperature?: number } = {},
+): Promise<string> {
+  return (await aiChatWithUsage(messages, workspaceId, options)).text;
 }

@@ -1,5 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 
+import {
+  assertChannelConnectAllowed,
+  requireFeature,
+} from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { decryptText, encryptText } from "@/lib/encryption";
 import { prisma } from "@/lib/prisma";
@@ -195,6 +199,8 @@ async function finalizeChannel(
   },
 ): Promise<Channel> {
   await assertSingleWhatsAppNumber(workspaceId, input.phoneNumber.id);
+  // Phase D: channels.max (reconnecting the same number is free).
+  await assertChannelConnectAllowed(workspaceId, "WHATSAPP", input.phoneNumber.id);
   const config: Record<string, unknown> = {
     wabaId: input.waba.id,
     wabaName: input.waba.name,
@@ -672,6 +678,9 @@ export const whatsappConnectionService = {
       channelId,
       "channels.manage",
     );
+    // Phase D: whatsapp.templates.enabled gates template creation
+    // (listing/sending existing templates is unaffected).
+    await requireFeature(workspaceId, "whatsapp.templates.enabled");
     const bodyVars = templatePlaceholders(input.bodyText);
     if (bodyVars.length !== input.bodyExamples.length) {
       throw AppError.badRequest(

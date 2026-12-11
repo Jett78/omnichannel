@@ -26,7 +26,7 @@ export default async function AdminSubscriptionsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Subscriptions"
-        description="One current subscription per organization. Shadow mode: plans are tracked and reported, nothing is blocked until Phase D enforcement."
+        description="One current subscription per organization. SHADOW reports only; SOFT blocks at plan limits; HARD also restricts read-only/suspended accounts."
       />
       <SubscriptionsManager
         rows={rows.map((row) => ({

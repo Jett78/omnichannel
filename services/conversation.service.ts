@@ -1,4 +1,5 @@
 import { fireAutomationEvent } from "@/lib/automation-hook";
+import { getHistoryRetentionCutoff } from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { parseNotificationPreferences } from "@/lib/notification-preferences";
 import { prisma } from "@/lib/prisma";
@@ -239,9 +240,23 @@ export const conversationService = {
       },
       data: { status: "OPEN", snoozedUntil: null },
     });
+    // Phase D history retention: SOFT/HARD plans with finite
+    // history.retentionDays only list conversations whose last
+    // message is inside the window (lastMessageAt; rows with no
+    // message yet stay visible). SHADOW never filters, data is
+    // never deleted.
+    const retentionCutoff = await getHistoryRetentionCutoff(workspaceId);
     const rows = await prisma.conversation.findMany({
       where: {
         workspaceId,
+        // AND-wrapped so it composes with the search OR below.
+        ...(retentionCutoff
+          ? {
+              AND: [
+                { OR: [{ lastMessageAt: { gte: retentionCutoff } }, { lastMessageAt: null }] },
+              ],
+            }
+          : {}),
         ...(options.status ? { status: options.status } : {}),
         ...(options.channelId ? { channelId: options.channelId } : {}),
         ...(options.unassigned
@@ -307,7 +322,16 @@ export const conversationService = {
     workspaceId: string,
   ): Promise<{ all: number; mine: number; unassigned: number; mentions: number }> {
     await requireWorkspacePermission(actorUserId, workspaceId, "conversations.view");
-    const base = { workspaceId, status: "OPEN" as const };
+    // Same retention window as listConversations, so tab counts
+    // match the list the agent sees.
+    const retentionCutoff = await getHistoryRetentionCutoff(workspaceId);
+    const base = {
+      workspaceId,
+      status: "OPEN" as const,
+      ...(retentionCutoff
+        ? { OR: [{ lastMessageAt: { gte: retentionCutoff } }, { lastMessageAt: null }] }
+        : {}),
+    };
     const [all, mine, unassigned, mentions] = await Promise.all([
       prisma.conversation.count({ where: base }),
       prisma.conversation.count({ where: { ...base, assigneeId: actorUserId } }),

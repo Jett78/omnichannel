@@ -8,6 +8,7 @@ import type {
   MediaJobData,
   OutboundJobData,
   OutgoingWebhookJobData,
+  SubscriptionLifecycleJobData,
   TokenRefreshJobData,
   WebhookJobData,
 } from "@/types/queue";
@@ -19,6 +20,7 @@ import { processKnowledgeJob } from "@/workers/processors/knowledge.processor";
 import { processMediaJob } from "@/workers/processors/media.processor";
 import { processOutboundJob } from "@/workers/processors/outbound.processor";
 import { processOutgoingWebhookJob } from "@/workers/processors/outgoing-webhook.processor";
+import { processSubscriptionLifecycleJob } from "@/workers/processors/subscription-lifecycle.processor";
 import { processTokenRefreshJob } from "@/workers/processors/token-refresh.processor";
 import { processWebhookJob } from "@/workers/processors/webhook.processor";
 
@@ -51,6 +53,10 @@ const workers = [
   registerWorker<GmailPollJobData>(QUEUE_NAMES.gmailPoll, processGmailPollJob),
   registerWorker<OutgoingWebhookJobData>(QUEUE_NAMES.outgoingWebhook, processOutgoingWebhookJob),
   registerWorker<KnowledgeJobData>(QUEUE_NAMES.knowledge, processKnowledgeJob),
+  registerWorker<SubscriptionLifecycleJobData>(
+    QUEUE_NAMES.subscriptionLifecycle,
+    processSubscriptionLifecycleJob,
+  ),
 ];
 
 // Recovery sweep: webhook events persisted while Redis was
@@ -83,6 +89,24 @@ void (async () => {
   } catch (error) {
     console.error(
       `[worker] could not schedule the gmail-poll sweep: ${error instanceof Error ? error.message : "unknown error"}`,
+    );
+  }
+})();
+
+// Subscription lifecycle (Phase D): daily sweep moving trials and
+// unpaid subscriptions through PAST_DUE → READ_ONLY → SUSPENDED.
+// upsertJobScheduler is idempotent across worker restarts.
+void (async () => {
+  try {
+    await getQueues().subscriptionLifecycle.upsertJobScheduler(
+      "subscription-lifecycle-sweep",
+      { every: 24 * 60 * 60 * 1000 },
+      { name: "sweep", data: {} },
+    );
+    console.log("[worker] subscription-lifecycle sweep scheduled (daily)");
+  } catch (error) {
+    console.error(
+      `[worker] could not schedule the subscription-lifecycle sweep: ${error instanceof Error ? error.message : "unknown error"}`,
     );
   }
 })();

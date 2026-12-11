@@ -48,3 +48,9 @@ export interface KnowledgeJobData {
   documentId: string;
   workspaceId: string;
 }
+
+/** Subscription lifecycle sweep (Phase D) — daily, no payload. */
+export interface SubscriptionLifecycleJobData {
+  /** Reserved for future scoped runs; the sweep covers all orgs. */
+  organizationId?: string;
+}

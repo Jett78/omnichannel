@@ -1,5 +1,12 @@
 import { randomBytes } from "node:crypto";
 
+import {
+  assertNotRestricted,
+  assertQuota,
+  assertQuotaForOrganization,
+  lockOrganization,
+  resolveWorkspaceEntitlements,
+} from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { getEnv } from "@/lib/env";
 import { sendInvitationEmail } from "@/lib/mail";
@@ -138,6 +145,14 @@ export const workspaceService = {
     const slug = await uniqueSlug(input.slug ? slugify(input.slug) : slugify(input.name));
     const workspace = await prisma.$transaction(async (tx) => {
       let orgId = organizationId;
+      if (orgId) {
+        // Phase D: workspaces.max for the organization (count +
+        // create serialized on the org row lock). A freshly
+        // auto-created organization below has no subscription, so it
+        // is SHADOW by definition and needs no check.
+        await lockOrganization(tx, orgId);
+        await assertQuotaForOrganization(orgId, "workspaces.max", 1, tx);
+      }
       if (!orgId) {
         const organization = await tx.organization.create({
           data: { name: input.name, slug: await uniqueOrganizationSlug(tx, slug) },
@@ -264,6 +279,39 @@ export const workspaceService = {
     const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId } });
 
     const invitation = await prisma.$transaction(async (tx) => {
+      // Phase D: lifecycle restriction + seat quota. Seat usage =
+      // distinct members + pending invitations across the org; a
+      // re-invite to an email that already holds a seat or a pending
+      // invitation in the org consumes no new seat.
+      await lockOrganization(tx, workspace.organizationId);
+      await assertNotRestricted(workspaceId, "inviting members", tx);
+      const orgWorkspaceIds = (
+        await tx.workspace.findMany({
+          where: { organizationId: workspace.organizationId },
+          select: { id: true },
+        })
+      ).map((w) => w.id);
+      const [memberInOrg, pendingInOrg] = await Promise.all([
+        tx.workspaceMember.findFirst({
+          where: { workspaceId: { in: orgWorkspaceIds }, user: { email } },
+          select: { id: true },
+        }),
+        tx.invitation.findFirst({
+          where: {
+            workspaceId: { in: orgWorkspaceIds },
+            email,
+            status: "PENDING",
+            expiresAt: { gt: new Date() },
+          },
+          select: { id: true },
+        }),
+      ]);
+      await assertQuota(
+        workspaceId,
+        "members.max",
+        memberInOrg || pendingInOrg ? 0 : 1,
+        tx,
+      );
       await tx.invitation.updateMany({
         where: { workspaceId, email, status: "PENDING" },
         data: { status: "REVOKED" },
@@ -546,13 +594,19 @@ export const workspaceService = {
       where: { workspaceId_name: { workspaceId, name: input.name } },
     });
     if (existing) throw AppError.badRequest(`A team named "${input.name}" already exists`);
-    const team = await prisma.team.create({
-      data: {
-        workspaceId,
-        name: input.name,
-        description: input.description,
-        allowAutoAssign: input.allowAutoAssign ?? true,
-      },
+    // Phase D: teams.max, count + create serialized on the org lock.
+    const { organizationId } = await resolveWorkspaceEntitlements(workspaceId);
+    const team = await prisma.$transaction(async (tx) => {
+      await lockOrganization(tx, organizationId);
+      await assertQuota(workspaceId, "teams.max", 1, tx);
+      return tx.team.create({
+        data: {
+          workspaceId,
+          name: input.name,
+          description: input.description,
+          allowAutoAssign: input.allowAutoAssign ?? true,
+        },
+      });
     });
     if (input.memberIds && input.memberIds.length > 0) {
       await syncTeamMembership(team.id, workspaceId, input.memberIds);

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 
+import { assertChannelConnectAllowed } from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { getEnv } from "@/lib/env";
 import { prisma } from "@/lib/prisma";
@@ -66,6 +67,8 @@ export const telegramConnectionService = {
       webhookSecret,
     };
 
+    // Phase D: channels.max (reconnecting the same bot is free).
+    await assertChannelConnectAllowed(workspaceId, "TELEGRAM", externalAccountId);
     const channel = await prisma.channel.upsert({
       where: {
         workspaceId_provider_externalAccountId: {

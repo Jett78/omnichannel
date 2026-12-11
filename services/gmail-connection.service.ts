@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
+import { assertChannelConnectAllowed } from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { encryptText } from "@/lib/encryption";
 import { prisma } from "@/lib/prisma";
@@ -127,6 +128,10 @@ export const gmailConnectionService = {
       ...(profile.historyId ? { gmailHistoryId: profile.historyId } : {}),
     };
 
+    // Phase D: channels.max (reconnecting the same mailbox is free).
+    // Thrown here, the callback route redirects to /channels with
+    // gmail_error=<message>, which the channels UI banners.
+    await assertChannelConnectAllowed(workspaceId, "GMAIL", email);
     const channel = await prisma.channel.upsert({
       where: {
         workspaceId_provider_externalAccountId: {

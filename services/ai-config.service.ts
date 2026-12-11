@@ -2,6 +2,7 @@ import { isIP } from "node:net";
 
 import { aiProviderPreset } from "@/lib/ai-providers";
 import { encryptText } from "@/lib/encryption";
+import { requireFeature } from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { isLoopbackIp, isPublicIp } from "@/lib/webhook-url";
@@ -125,6 +126,12 @@ export const aiConfigService = {
     let warning: string | undefined;
     const newKey = input.apiKey?.trim();
     if (newKey) {
+      // Phase D: ai.byok.enabled gates saving a NEW key. An existing
+      // saved config keeps working, and provider/model edits without
+      // a key change stay allowed — Starter customers already using
+      // their own key are only stopped at the next key change, with
+      // the plan message explaining why.
+      await requireFeature(workspaceId, "ai.byok.enabled");
       const check = await checkApiKey(baseUrl, newKey);
       if (!check.ok && check.rejected) {
         throw AppError.badRequest(

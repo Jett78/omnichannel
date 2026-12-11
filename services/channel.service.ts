@@ -1,3 +1,4 @@
+import { assertChannelConnectAllowed } from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { requireWorkspaceMembership, requireWorkspacePermission } from "@/lib/workspace-auth";
@@ -27,6 +28,9 @@ export const channelService = {
     if (!isMockProviderEnabled()) {
       throw AppError.notImplemented("Mock provider (disabled in production)");
     }
+    // Phase D: lifecycle restriction applies; MOCK never counts
+    // against channels.max (dev-only provider).
+    await assertChannelConnectAllowed(workspaceId, "MOCK");
     const provider = getProvider("mock");
     const result = await provider.connectAccount({ workspaceId });
 

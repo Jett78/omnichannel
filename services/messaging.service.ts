@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { fireAutomationEvent } from "@/lib/automation-hook";
+import { assertSubscriptionAllowsSending } from "@/lib/entitlement-enforcement";
 import { notificationService } from "@/services/notification.service";
 import { AppError } from "@/lib/errors";
 import { getQueues } from "@/lib/queue";
@@ -505,6 +506,10 @@ export const messagingService = {
     },
   ): Promise<UnifiedMessage> {
     await requireWorkspacePermission(actorUserId, workspaceId, "conversations.reply");
+    // Phase D lifecycle: HARD READ_ONLY/SUSPENDED blocks every
+    // outbound send (all providers incl. website). Inbound capture
+    // (ingestInboundMessage) is never gated.
+    await assertSubscriptionAllowsSending(workspaceId);
     const conversation = await prisma.conversation.findFirst({
       where: { id: conversationId, workspaceId },
     });
@@ -626,6 +631,7 @@ export const messagingService = {
     },
   ): Promise<UnifiedMessage> {
     await requireWorkspacePermission(actorUserId, workspaceId, "conversations.reply");
+    await assertSubscriptionAllowsSending(workspaceId);
     const conversation = await prisma.conversation.findFirst({
       where: { id: conversationId, workspaceId },
     });
@@ -757,6 +763,7 @@ export const messagingService = {
     messageId: string,
   ): Promise<UnifiedMessage> {
     await requireWorkspacePermission(actorUserId, workspaceId, "conversations.reply");
+    await assertSubscriptionAllowsSending(workspaceId);
     const conversation = await prisma.conversation.findFirst({
       where: { id: conversationId, workspaceId },
       select: { id: true, channelId: true, contactId: true },

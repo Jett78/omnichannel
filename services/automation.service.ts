@@ -1,4 +1,12 @@
 import { runInAutomation } from "@/lib/automation-context";
+import {
+  assertNotRestricted,
+  assertQuota,
+  checkFeature,
+  lockOrganization,
+  requireFeature,
+  resolveWorkspaceEntitlements,
+} from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { requireWorkspacePermission } from "@/lib/workspace-auth";
@@ -147,16 +155,29 @@ export const automationService = {
     },
   ): Promise<AutomationRuleView> {
     await requireWorkspacePermission(actorUserId, workspaceId, "workspace.update");
-    const row = await prisma.automationRule.create({
-      data: {
-        workspaceId,
-        name: input.name.trim(),
-        trigger: input.trigger,
-        conditions: (input.conditions ?? undefined) as Prisma.InputJsonValue | undefined,
-        actions: input.actions as unknown as object[],
-        enabled: input.enabled ?? true,
-        createdById: actorUserId,
-      },
+    // Phase D: automation.enabled gates creation; creating an
+    // ENABLED rule also counts against automation.rules.max and the
+    // lifecycle restriction. Count + create on the org lock.
+    const enabled = input.enabled ?? true;
+    const { organizationId } = await resolveWorkspaceEntitlements(workspaceId);
+    const row = await prisma.$transaction(async (tx) => {
+      await lockOrganization(tx, organizationId);
+      await requireFeature(workspaceId, "automation.enabled", tx);
+      if (enabled) {
+        await assertNotRestricted(workspaceId, "activating automation", tx);
+        await assertQuota(workspaceId, "automation.rules.max", 1, tx);
+      }
+      return tx.automationRule.create({
+        data: {
+          workspaceId,
+          name: input.name.trim(),
+          trigger: input.trigger,
+          conditions: (input.conditions ?? undefined) as Prisma.InputJsonValue | undefined,
+          actions: input.actions as unknown as object[],
+          enabled,
+          createdById: actorUserId,
+        },
+      });
     });
     return toRuleView(row);
   },
@@ -176,9 +197,21 @@ export const automationService = {
     await requireWorkspacePermission(actorUserId, workspaceId, "workspace.update");
     const existing = await prisma.automationRule.findFirst({
       where: { id: ruleId, workspaceId },
-      select: { id: true },
+      select: { id: true, enabled: true },
     });
     if (!existing) throw AppError.notFound("Automation rule not found");
+    // Phase D: enabling a rule (disabled → enabled) is an activation:
+    // feature + enabled-rules quota + lifecycle restriction. Other
+    // edits and disabling are always allowed.
+    if (input.enabled === true && !existing.enabled) {
+      const { organizationId } = await resolveWorkspaceEntitlements(workspaceId);
+      await prisma.$transaction(async (tx) => {
+        await lockOrganization(tx, organizationId);
+        await requireFeature(workspaceId, "automation.enabled", tx);
+        await assertNotRestricted(workspaceId, "activating automation", tx);
+        await assertQuota(workspaceId, "automation.rules.max", 1, tx);
+      });
+    }
     const row = await prisma.automationRule.update({
       where: { id: ruleId },
       data: {
@@ -442,6 +475,20 @@ async function runAction(
           detail: "Skipped — a human agent has replied in this conversation",
         };
       }
+      // Phase D: ai.autoReply.enabled + AI quota + lifecycle, checked
+      // at execution time (the worker path). A plan block is a SKIP
+      // with the reason on the run — no message, no retry loop.
+      try {
+        await requireFeature(workspaceId, "ai.autoReply.enabled");
+        await assertNotRestricted(workspaceId, "AI auto-reply");
+        await assertQuota(workspaceId, "ai.actions.monthly", 1);
+        await assertQuota(workspaceId, "ai.tokens.monthly", 1);
+      } catch (error) {
+        if (error instanceof AppError && error.status === 403) {
+          return { type: "ai_reply", ok: true, detail: `Skipped — ${error.message}` };
+        }
+        throw error;
+      }
       // Generation reuses the Phase 13G assistant (thread context +
       // keyword-matched knowledge). Without AI_API_KEY this throws
       // AiNotConfiguredError and the run records the failure honestly.
@@ -449,6 +496,7 @@ async function runAction(
         actor,
         workspaceId,
         conversationId,
+        { purpose: "auto_reply" },
       );
       await messagingService.sendOutboundMessage(actor, workspaceId, conversationId, {
         content: suggestion.text,
@@ -566,6 +614,18 @@ export const automationEngine = {
     context: { conversationId: string; messageBody?: string | null },
   ): Promise<void> {
     try {
+      // Phase D: a HARD-suspended subscription's automation does not
+      // execute at all, and automation.enabled off (SOFT/HARD) stops
+      // the engine after a downgrade. SHADOW logs and runs.
+      const resolved = await resolveWorkspaceEntitlements(workspaceId);
+      if (
+        resolved.mode === "HARD" &&
+        resolved.effective.subscription?.status === "SUSPENDED"
+      ) {
+        return;
+      }
+      const automationFeature = await checkFeature(workspaceId, "automation.enabled");
+      if (!automationFeature.allowed) return;
       const rules = await prisma.automationRule.findMany({
         where: { workspaceId, trigger, enabled: true },
         orderBy: { createdAt: "asc" },

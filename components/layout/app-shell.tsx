@@ -17,6 +17,7 @@ export function AppShell({
   children,
   user,
   isPlatformAdmin = false,
+  planBanner = null,
   workspaces = [],
   activeWorkspaceId = null,
   notifications = [],
@@ -28,6 +29,8 @@ export function AppShell({
   user?: { name: string; email: string };
   /** Shows the Admin console entry in the sidebar (Phase A). */
   isPlatformAdmin?: boolean;
+  /** Phase D subscription banner (lifecycle / near-limit usage). */
+  planBanner?: { kind: string; message: string } | null;
   workspaces?: WorkspaceOption[];
   activeWorkspaceId?: string | null;
   notifications?: HeaderNotification[];
@@ -122,6 +125,19 @@ export function AppShell({
           searchConversations={searchConversations}
           onMenuClick={() => setMobileOpen(true)}
         />
+        {planBanner ? (
+          <div
+            role="status"
+            className={cn(
+              "border-b px-4 py-2.5 text-sm sm:px-6 lg:px-8",
+              planBanner.kind === "usage_warning"
+                ? "border-amber-500/30 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+                : "border-destructive/30 bg-destructive/10 text-destructive",
+            )}
+          >
+            {planBanner.message}
+          </div>
+        ) : null}
         <main className={cn("min-w-0 flex-1", fullBleed ? "" : "px-4 py-5 sm:px-6 sm:py-6 lg:px-8")}>
           {children}
         </main>

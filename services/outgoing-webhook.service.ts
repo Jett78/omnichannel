@@ -1,5 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
+import {
+  assertQuota,
+  lockOrganization,
+  requireFeature,
+  resolveWorkspaceEntitlements,
+} from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getQueues } from "@/lib/queue";
@@ -90,14 +96,21 @@ export const outgoingWebhookService = {
   ): Promise<OutgoingWebhookView> {
     await requireWorkspacePermission(actorUserId, workspaceId, "workspace.update");
     const url = await validateOutgoingWebhookUrl(input.url.trim());
-    const webhook = await prisma.outgoingWebhook.create({
-      data: {
-        workspaceId,
-        name: input.name,
-        url: url.toString(),
-        secret: randomBytes(24).toString("hex"),
-        events: input.events,
-      },
+    // Phase D: webhooks.enabled + webhooks.max, on the org lock.
+    const { organizationId } = await resolveWorkspaceEntitlements(workspaceId);
+    const webhook = await prisma.$transaction(async (tx) => {
+      await lockOrganization(tx, organizationId);
+      await requireFeature(workspaceId, "webhooks.enabled", tx);
+      await assertQuota(workspaceId, "webhooks.max", 1, tx);
+      return tx.outgoingWebhook.create({
+        data: {
+          workspaceId,
+          name: input.name,
+          url: url.toString(),
+          secret: randomBytes(24).toString("hex"),
+          events: input.events,
+        },
+      });
     });
     await prisma.auditLog.create({
       data: {

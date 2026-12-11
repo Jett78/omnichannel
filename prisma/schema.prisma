@@ -846,13 +846,24 @@ model KnowledgeDocument {
   @@index([entryId])
 }
 
-/** One row per AI action (suggest/rewrite/summarize/sentiment/translate) — honest usage counting. */
+/**
+ * One row per AI action (suggest/rewrite/summarize/sentiment/
+ * translate/ai_reply) — honest usage counting. Phase D metering:
+ * provider/model/token counts are recorded when the provider returns
+ * usage; estimatedCostUsd stays null until a real price table exists
+ * (never invented). Rows written before Phase D have null metering.
+ */
 model AiUsageLog {
-  id          String   @id @default(cuid())
-  workspaceId String
-  userId      String
-  action      String
-  createdAt   DateTime @default(now())
+  id               String   @id @default(cuid())
+  workspaceId      String
+  userId           String
+  action           String
+  provider         String?
+  model            String?
+  inputTokens      Int?
+  outputTokens     Int?
+  estimatedCostUsd Float?
+  createdAt        DateTime @default(now())
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
@@ -961,6 +972,10 @@ model Subscription {
   currentPeriodEnd   DateTime?
   trialEndsAt        DateTime?
   cancelAtPeriodEnd  Boolean            @default(false)
+  /** Phase D lifecycle: when `status` last changed (drives READ_ONLY → SUSPENDED). */
+  statusChangedAt    DateTime           @default(now())
+  /** Phase D lifecycle: end of the PAST_DUE grace window, set on entering PAST_DUE. */
+  graceEndsAt        DateTime?
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 

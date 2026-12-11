@@ -127,6 +127,51 @@ export async function sendSetPasswordEmail(to: string, url: string, name: string
   });
 }
 
+export type SubscriptionLifecycleNotice =
+  | "trial_ended"
+  | "past_due"
+  | "read_only"
+  | "suspended";
+
+/**
+ * Subscription lifecycle warning (Phase D) — sent to workspace
+ * OWNERs only, only when the lifecycle sweep actually transitions
+ * the subscription (never on a schedule, so no spam).
+ */
+export async function sendSubscriptionLifecycleEmail(
+  to: string,
+  notice: SubscriptionLifecycleNotice,
+  organizationName: string,
+  graceEndsAt: Date | null,
+): Promise<void> {
+  const graceDate = graceEndsAt
+    ? graceEndsAt.toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      })
+    : null;
+  const copy: Record<SubscriptionLifecycleNotice, { subject: string; text: string }> = {
+    trial_ended: {
+      subject: "Your Unified Inbox trial has ended",
+      text: `The trial for ${organizationName} has ended. Your account keeps full access during the grace period${graceDate ? ` until ${graceDate}` : ""} — contact Nepal Tech to choose a plan and keep everything running.`,
+    },
+    past_due: {
+      subject: "Your Unified Inbox payment is overdue",
+      text: `Payment for ${organizationName} is overdue. Your account keeps full access during the grace period${graceDate ? ` until ${graceDate}` : ""} — contact Nepal Tech to renew before access becomes read-only.`,
+    },
+    read_only: {
+      subject: "Your Unified Inbox account is now read-only",
+      text: `The grace period for ${organizationName} has ended, so the account is now read-only: you can read conversations and incoming messages are still captured, but sending and changes are paused. Contact Nepal Tech to restore full access.`,
+    },
+    suspended: {
+      subject: "Your Unified Inbox account has been suspended",
+      text: `The subscription for ${organizationName} has been suspended after the read-only period. Incoming messages are still captured and no data has been deleted — contact Nepal Tech to reactivate your account.`,
+    },
+  };
+  await sendMail({ to, subject: copy[notice].subject, text: copy[notice].text });
+}
+
 export async function sendInvitationEmail(
   to: string,
   url: string,

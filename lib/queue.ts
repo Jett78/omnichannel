@@ -7,6 +7,7 @@ import type {
   MediaJobData,
   OutboundJobData,
   OutgoingWebhookJobData,
+  SubscriptionLifecycleJobData,
   TokenRefreshJobData,
   WebhookJobData,
 } from "@/types/queue";
@@ -23,6 +24,7 @@ export const QUEUE_NAMES = {
   gmailPoll: "gmail-poll",
   outgoingWebhook: "outgoing-webhook",
   knowledge: "knowledge-processing",
+  subscriptionLifecycle: "subscription-lifecycle",
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
@@ -35,6 +37,7 @@ let queues: {
   gmailPoll: Queue<GmailPollJobData>;
   outgoingWebhook: Queue<OutgoingWebhookJobData>;
   knowledge: Queue<KnowledgeJobData>;
+  subscriptionLifecycle: Queue<SubscriptionLifecycleJobData>;
 } | null = null;
 
 function buildQueues() {
@@ -94,6 +97,19 @@ function buildQueues() {
         removeOnFail: 200,
       },
     }),
+    subscriptionLifecycle: new Queue<SubscriptionLifecycleJobData>(
+      QUEUE_NAMES.subscriptionLifecycle,
+      {
+        connection: createRedisConnection(),
+        defaultJobOptions: {
+          // Daily sweep, self-healing like gmail-poll: a failed tick
+          // is covered by the next one (transitions chain by date).
+          attempts: 1,
+          removeOnComplete: 50,
+          removeOnFail: 200,
+        },
+      },
+    ),
     knowledge: new Queue<KnowledgeJobData>(QUEUE_NAMES.knowledge, {
       connection: createRedisConnection(),
       defaultJobOptions: {

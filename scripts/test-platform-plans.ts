@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- probe script: untyped JSON responses */
 /**
  * Phase C plans/subscriptions probe (SHADOW mode) — runs against a
  * RUNNING local server plus the local database (seeded:

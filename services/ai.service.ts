@@ -1,4 +1,12 @@
-import { aiChat } from "@/lib/ai";
+import { aiChatWithUsage } from "@/lib/ai";
+import {
+  assertNotRestricted,
+  assertQuota,
+  checkFeature,
+  lockOrganization,
+  requireFeature,
+  resolveWorkspaceEntitlements,
+} from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { requireWorkspacePermission } from "@/lib/workspace-auth";
@@ -47,13 +55,19 @@ export const knowledgeService = {
     input: { title: string; content: string },
   ): Promise<KnowledgeEntryView> {
     await requireWorkspacePermission(actorUserId, workspaceId, "workspace.update");
-    const row = await prisma.knowledgeEntry.create({
-      data: {
-        workspaceId,
-        title: input.title.trim(),
-        content: input.content,
-        createdById: actorUserId,
-      },
+    // Phase D: knowledge.entries.max, count + create on the org lock.
+    const { organizationId } = await resolveWorkspaceEntitlements(workspaceId);
+    const row = await prisma.$transaction(async (tx) => {
+      await lockOrganization(tx, organizationId);
+      await assertQuota(workspaceId, "knowledge.entries.max", 1, tx);
+      return tx.knowledgeEntry.create({
+        data: {
+          workspaceId,
+          title: input.title.trim(),
+          content: input.content,
+          createdById: actorUserId,
+        },
+      });
     });
     return {
       id: row.id,
@@ -103,12 +117,51 @@ export const knowledgeService = {
   },
 };
 
-async function logUsage(workspaceId: string, userId: string, action: string): Promise<void> {
+interface AiMetering {
+  provider: string;
+  model: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
+/**
+ * Usage row written ONLY after a successful provider call (failed
+ * calls never consume quota). estimatedCostUsd stays null — there is
+ * no price table yet and costs are never invented (Phase D).
+ */
+async function logUsage(
+  workspaceId: string,
+  userId: string,
+  action: string,
+  metering?: AiMetering,
+): Promise<void> {
   try {
-    await prisma.aiUsageLog.create({ data: { workspaceId, userId, action } });
+    await prisma.aiUsageLog.create({
+      data: {
+        workspaceId,
+        userId,
+        action,
+        provider: metering?.provider ?? null,
+        model: metering?.model ?? null,
+        inputTokens: metering?.inputTokens ?? null,
+        outputTokens: metering?.outputTokens ?? null,
+      },
+    });
   } catch (error) {
     console.error("[ai] usage log failed", error);
   }
+}
+
+/**
+ * Phase D assistant gate, checked BEFORE any provider call:
+ * ai.assistant.enabled + monthly action/token quotas + lifecycle
+ * restriction. Check-then-log quota race is accepted for v1.
+ */
+async function assertAiAssistantAllowed(workspaceId: string): Promise<void> {
+  await requireFeature(workspaceId, "ai.assistant.enabled");
+  await assertNotRestricted(workspaceId, "AI assistant");
+  await assertQuota(workspaceId, "ai.actions.monthly", 1);
+  await assertQuota(workspaceId, "ai.tokens.monthly", 1);
 }
 
 export async function countAiUsageThisMonth(workspaceId: string): Promise<number> {
@@ -261,8 +314,16 @@ export const aiAssistantService = {
     actorUserId: string,
     workspaceId: string,
     conversationId: string,
+    options: { purpose?: "assistant" | "auto_reply" } = {},
   ): Promise<{ text: string; knowledgeUsed: string[]; products: StoreProduct[] }> {
     await requireWorkspacePermission(actorUserId, workspaceId, "conversations.reply");
+    // Phase D: the composer assistant is gated here; ai_reply
+    // automation checks ai.autoReply.enabled + quota itself before
+    // calling with purpose "auto_reply", so it is not double-gated
+    // on the assistant feature.
+    if (options.purpose !== "auto_reply") {
+      await assertAiAssistantAllowed(workspaceId);
+    }
     const thread = await loadThread(workspaceId, conversationId);
     const knowledge = await relevantKnowledge(
       workspaceId,
@@ -275,10 +336,16 @@ export const aiAssistantService = {
     // Live store products for the customer's latest message, when a
     // store is connected. Self-catching — a store outage never breaks
     // the suggestion; the AI just answers without product facts.
-    const products = await storeProductService.searchForMessage(
-      workspaceId,
-      thread.lastCustomerMessage ?? "",
-    );
+    // Phase D: ai.storeGrounding.enabled gates live-product
+    // injection. Off (SOFT/HARD) degrades to knowledge-only — never
+    // an error. SHADOW logs and still grounds.
+    const grounding = await checkFeature(workspaceId, "ai.storeGrounding.enabled");
+    const products = grounding.allowed
+      ? await storeProductService.searchForMessage(
+          workspaceId,
+          thread.lastCustomerMessage ?? "",
+        )
+      : [];
     const formatPrice = (product: StoreProduct): string => {
       if (product.priceMin === null) return "price not listed";
       if (product.priceMax === null || product.priceMax === product.priceMin) {
@@ -312,7 +379,7 @@ export const aiAssistantService = {
           .map((doc) => `## ${doc.title}\n${doc.content}`)
           .join("\n\n")}`
       : "";
-    const text = await aiChat([
+    const result = await aiChatWithUsage([
       { role: "system", content: SUPPORT_SYSTEM_PROMPT },
       {
         role: "user",
@@ -322,9 +389,14 @@ export const aiAssistantService = {
           `Reply in the language the customer is using. Output ONLY the reply text.`,
       },
     ], workspaceId);
-    await logUsage(workspaceId, actorUserId, "suggest");
+    await logUsage(
+      workspaceId,
+      actorUserId,
+      options.purpose === "auto_reply" ? "ai_reply" : "suggest",
+      result,
+    );
     return {
-      text,
+      text: result.text,
       knowledgeUsed: [
         ...knowledge.map((entry) => entry.title),
         ...documents.map((doc) => doc.title),
@@ -340,6 +412,7 @@ export const aiAssistantService = {
     input: { text: string; tone: "professional" | "friendly" | "shorter" | "empathetic" },
   ): Promise<{ text: string }> {
     await requireWorkspacePermission(actorUserId, workspaceId, "conversations.reply");
+    await assertAiAssistantAllowed(workspaceId);
     await loadThread(workspaceId, conversationId); // workspace/conversation check
     const toneInstruction = {
       professional: "more professional and polished",
@@ -347,7 +420,7 @@ export const aiAssistantService = {
       shorter: "shorter and more direct, keeping the meaning",
       empathetic: "more empathetic and understanding",
     }[input.tone];
-    const text = await aiChat([
+    const result = await aiChatWithUsage([
       { role: "system", content: SUPPORT_SYSTEM_PROMPT },
       {
         role: "user",
@@ -356,8 +429,8 @@ export const aiAssistantService = {
           `Output ONLY the rewritten text.\n\nDraft:\n${input.text}`,
       },
     ], workspaceId);
-    await logUsage(workspaceId, actorUserId, "rewrite");
-    return { text };
+    await logUsage(workspaceId, actorUserId, "rewrite", result);
+    return { text: result.text };
   },
 
   async summarize(
@@ -366,8 +439,9 @@ export const aiAssistantService = {
     conversationId: string,
   ): Promise<{ text: string }> {
     await requireWorkspacePermission(actorUserId, workspaceId, "conversations.reply");
+    await assertAiAssistantAllowed(workspaceId);
     const thread = await loadThread(workspaceId, conversationId);
-    const text = await aiChat([
+    const result = await aiChatWithUsage([
       { role: "system", content: SUPPORT_SYSTEM_PROMPT },
       {
         role: "user",
@@ -377,8 +451,8 @@ export const aiAssistantService = {
           `Use short bullet points.\n\nConversation with ${thread.contactName}:\n\n${thread.transcript}`,
       },
     ], workspaceId);
-    await logUsage(workspaceId, actorUserId, "summarize");
-    return { text };
+    await logUsage(workspaceId, actorUserId, "summarize", result);
+    return { text: result.text };
   },
 
   async sentiment(
@@ -387,8 +461,9 @@ export const aiAssistantService = {
     conversationId: string,
   ): Promise<{ sentiment: "positive" | "neutral" | "negative"; reason: string }> {
     await requireWorkspacePermission(actorUserId, workspaceId, "conversations.reply");
+    await assertAiAssistantAllowed(workspaceId);
     const thread = await loadThread(workspaceId, conversationId);
-    const raw = await aiChat(
+    const result = await aiChatWithUsage(
       [
         { role: "system", content: SUPPORT_SYSTEM_PROMPT },
         {
@@ -401,9 +476,9 @@ export const aiAssistantService = {
       workspaceId,
       { maxTokens: 200, temperature: 0 },
     );
-    await logUsage(workspaceId, actorUserId, "sentiment");
+    await logUsage(workspaceId, actorUserId, "sentiment", result);
     try {
-      const match = raw.match(/\{[\s\S]*\}/);
+      const match = result.text.match(/\{[\s\S]*\}/);
       const parsed = JSON.parse(match?.[0] ?? "") as { sentiment?: string; reason?: string };
       const sentiment =
         parsed.sentiment === "positive" || parsed.sentiment === "negative"
@@ -422,8 +497,9 @@ export const aiAssistantService = {
     input: { text: string; target: string },
   ): Promise<{ text: string }> {
     await requireWorkspacePermission(actorUserId, workspaceId, "conversations.reply");
+    await assertAiAssistantAllowed(workspaceId);
     await loadThread(workspaceId, conversationId); // workspace/conversation check
-    const text = await aiChat([
+    const result = await aiChatWithUsage([
       { role: "system", content: SUPPORT_SYSTEM_PROMPT },
       {
         role: "user",
@@ -432,7 +508,7 @@ export const aiAssistantService = {
           `Output ONLY the translation.\n\n${input.text}`,
       },
     ], workspaceId);
-    await logUsage(workspaceId, actorUserId, "translate");
-    return { text };
+    await logUsage(workspaceId, actorUserId, "translate", result);
+    return { text: result.text };
   },
 };

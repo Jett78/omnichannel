@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 
 import { AppShell } from "@/components/layout/app-shell";
 import { getActiveWorkspace } from "@/lib/active-workspace";
+import { getWorkspacePlanBanner } from "@/lib/entitlement-enforcement";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { workspaceService } from "@/services/workspace.service";
@@ -16,8 +17,15 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   if (!user) redirect("/api/session-expired");
 
   const activeWorkspace = await getActiveWorkspace(user.id);
-  const [workspaces, notifications, inboxUnreadCount, searchContacts, searchConversations] =
-    await Promise.all([
+  const [
+    workspaces,
+    notifications,
+    inboxUnreadCount,
+    searchContacts,
+    searchConversations,
+    dbUser,
+    planBanner,
+  ] = await Promise.all([
       workspaceService.listWorkspacesForUser(user.id),
       prisma.notification.findMany({
         where: { userId: user.id },
@@ -57,11 +65,25 @@ export default async function DashboardLayout({ children }: { children: ReactNod
             },
           })
         : Promise.resolve([]),
+      // Platform-admin flag from the DB (not the session cookie cache)
+      // so the sidebar's Admin console entry appears/disappears as soon
+      // as the flag changes (Phase A).
+      prisma.user.findUnique({
+        where: { id: user.id },
+        select: { isPlatformAdmin: true },
+      }),
+      // Phase D plan banner (lifecycle state / near-limit usage).
+      // Best-effort: a banner failure must never break the dashboard.
+      activeWorkspace
+        ? getWorkspacePlanBanner(activeWorkspace.id).catch(() => null)
+        : Promise.resolve(null),
     ]);
 
   return (
     <AppShell
       user={{ name: user.name, email: user.email }}
+      isPlatformAdmin={dbUser?.isPlatformAdmin ?? false}
+      planBanner={planBanner}
       inboxUnreadCount={inboxUnreadCount}
       searchContacts={searchContacts.map((c) => ({
         id: c.id,

@@ -49,10 +49,11 @@ const selectClass = "border-input bg-background mt-1.5 h-9 w-full rounded-md bor
 const STATUSES = ["TRIALING", "ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "CANCELLED"];
 
 /**
- * Subscriptions (Phase C, shadow): assign/change plans per
- * organization, adjust status/enforcement mode, add-ons and
- * overrides. Enforcement modes are recorded now; blocking behavior
- * starts in Phase D — nothing here restricts a customer yet.
+ * Subscriptions: assign/change plans per organization, adjust
+ * status/enforcement mode, add-ons and overrides.
+ * SHADOW = report only, never blocks. SOFT = plan limits/features
+ * block. HARD = SOFT + lifecycle restrictions (read-only/suspended
+ * cannot send, connect, invite, or use AI).
  */
 export function SubscriptionsManager({
   rows,
@@ -63,6 +64,7 @@ export function SubscriptionsManager({
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
+  const [lifecycleResult, setLifecycleResult] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [assignDrafts, setAssignDrafts] = useState<
     Record<string, { planId: string; billingInterval: string; startTrial: boolean }>
@@ -110,8 +112,52 @@ export function SubscriptionsManager({
     );
   }
 
+  async function runLifecycle() {
+    setLifecycleResult(null);
+    await run("lifecycle", async () => {
+      try {
+        const res = await fetch("/api/admin/subscriptions/lifecycle/run", {
+          method: "POST",
+        });
+        const json = (await res.json().catch(() => null)) as {
+          transitions?: { organizationName: string; from: string; to: string }[];
+          error?: { message?: string };
+        } | null;
+        if (!res.ok) return json?.error?.message ?? `Lifecycle run failed (${res.status})`;
+        const transitions = json?.transitions ?? [];
+        setLifecycleResult(
+          transitions.length === 0
+            ? "Lifecycle check complete — no transitions."
+            : `Lifecycle check complete — ${transitions
+                .map((t) => `${t.organizationName}: ${t.from} → ${t.to}`)
+                .join(", ")}`,
+        );
+        return null;
+      } catch {
+        return "Lifecycle run failed — network error";
+      }
+    });
+  }
+
   return (
     <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={pending === "lifecycle"}
+          onClick={runLifecycle}
+        >
+          Run lifecycle check
+        </Button>
+        <p className="text-muted-foreground text-sm">
+          Moves expired trials/periods to past-due, then read-only, then suspended. Also runs
+          daily in the worker.
+        </p>
+      </div>
+      {lifecycleResult ? (
+        <p className="rounded-lg border px-4 py-3 text-sm">{lifecycleResult}</p>
+      ) : null}
       {error ? (
         <p className="border-destructive/40 bg-destructive/5 text-destructive rounded-lg border px-4 py-3 text-sm">
           {error}
@@ -156,11 +202,15 @@ export function SubscriptionsManager({
                       sub.currentPeriodEndLabel
                         ? `Period ends ${sub.currentPeriodEndLabel}`
                         : null,
-                      "Enforcement starts in Phase D — shadow mode blocks nothing.",
+                      sub.enforcementMode === "SHADOW"
+                        ? "Shadow mode: usage is tracked, nothing is blocked."
+                        : sub.enforcementMode === "SOFT"
+                          ? "Soft enforcement: plan limits and features block."
+                          : "Hard enforcement: limits block, and read-only/suspended restricts sending.", 
                     ]
                       .filter(Boolean)
                       .join(" · ")
-                  : "Assign a published plan to start shadow tracking for this customer."}
+                  : "Assign a published plan to start tracking this customer (shadow mode by default)."}
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-5">
@@ -265,8 +315,8 @@ export function SubscriptionsManager({
                       }
                     >
                       <option value="SHADOW">SHADOW (report only)</option>
-                      <option value="SOFT">SOFT (Phase D)</option>
-                      <option value="HARD">HARD (Phase D)</option>
+                      <option value="SOFT">SOFT (limits block)</option>
+                      <option value="HARD">HARD (limits + lifecycle)</option>
                     </select>
                   </div>
                   <div className="min-w-56 flex-1">

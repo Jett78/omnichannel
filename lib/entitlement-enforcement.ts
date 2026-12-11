@@ -1,0 +1,418 @@
+import {
+  ENTITLEMENT_REGISTRY,
+  getEffectiveEntitlements,
+  getOrganizationUsage,
+  type EffectiveEntitlements,
+  type EntitlementDbClient,
+  type EntitlementKey,
+} from "@/lib/entitlements";
+import { AppError } from "@/lib/errors";
+import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@/generated/prisma/client";
+
+/**
+ * Plan enforcement (Phase D).
+ *
+ * Semantics — one place decides, every gate calls here:
+ *  - SHADOW: checks compute and log a structured shadow violation,
+ *    NEVER block. This is the default for every subscription.
+ *  - SOFT: quota/feature violations block with 403
+ *    (PLAN_LIMIT_EXCEEDED / FEATURE_NOT_IN_PLAN). Lifecycle status
+ *    restrictions are NOT applied.
+ *  - HARD: SOFT + lifecycle restrictions — READ_ONLY and SUSPENDED
+ *    subscriptions cannot send messages, connect channels, invite
+ *    members, use AI, or activate automation. Inbound capture always
+ *    continues; customer messages are never silently dropped.
+ *  - No subscription assigned → SHADOW with registry defaults. An
+ *    unassigned organization is never blocked by surprise.
+ *  - Unlimited (null) limits never block.
+ *
+ * Usage definitions live in getOrganizationUsage (lib/entitlements)
+ * and are shared with the admin usage report, so the number a
+ * customer is blocked at is the number the report showed.
+ *
+ * Race safety: structural creates (invite, team, knowledge entry/
+ * document, webhook, workspace, automation rule) run the check and
+ * the insert in one transaction after taking a row lock on the
+ * Organization (lockOrganization), serializing per-organization
+ * creates. Channel connects are check-then-create without the lock
+ * (OAuth callbacks span external calls); a narrow race can let one
+ * extra channel through, which the next connect then sees as
+ * over-limit. AI quota is check-then-log (documented v1).
+ */
+
+export type EnforcementMode = "SHADOW" | "SOFT" | "HARD";
+
+export interface WorkspaceEntitlements {
+  workspaceId: string;
+  organizationId: string;
+  mode: EnforcementMode;
+  effective: EffectiveEntitlements;
+}
+
+function modeOf(effective: EffectiveEntitlements): EnforcementMode {
+  const mode = effective.subscription?.enforcementMode;
+  return mode === "SOFT" || mode === "HARD" ? mode : "SHADOW";
+}
+
+export async function resolveWorkspaceEntitlements(
+  workspaceId: string,
+  client: EntitlementDbClient = prisma,
+): Promise<WorkspaceEntitlements> {
+  const workspace = await client.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { organizationId: true },
+  });
+  if (!workspace) throw AppError.notFound("Workspace not found");
+  const effective = await getEffectiveEntitlements(
+    workspace.organizationId,
+    workspaceId,
+    client,
+  );
+  return {
+    workspaceId,
+    organizationId: workspace.organizationId,
+    mode: modeOf(effective),
+    effective,
+  };
+}
+
+export async function resolveOrganizationEntitlements(
+  organizationId: string,
+  client: EntitlementDbClient = prisma,
+): Promise<{ organizationId: string; mode: EnforcementMode; effective: EffectiveEntitlements }> {
+  const effective = await getEffectiveEntitlements(organizationId, undefined, client);
+  return { organizationId, mode: modeOf(effective), effective };
+}
+
+/**
+ * Serialize structural creates per organization: row-lock the
+ * Organization inside the caller's transaction so count + insert
+ * cannot interleave with a concurrent create for the same org.
+ */
+export async function lockOrganization(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId} FOR UPDATE`;
+}
+
+function planName(effective: EffectiveEntitlements): string {
+  return effective.plan ? `${effective.plan.name} plan` : "current plan";
+}
+
+function formatQuantity(key: EntitlementKey, value: number): string {
+  if (key === "knowledge.storage.bytes") {
+    if (value >= 1024 * 1024 * 1024) return `${(value / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+    if (value >= 1024 * 1024) return `${Math.round(value / (1024 * 1024))} MB`;
+    if (value >= 1024) return `${Math.round(value / 1024)} KB`;
+    return `${value} bytes`;
+  }
+  return value.toLocaleString("en-US");
+}
+
+function logShadowViolation(entry: {
+  organizationId: string;
+  workspaceId?: string;
+  key: string;
+  usage?: number;
+  limit?: number | boolean | null;
+  status?: string;
+  action?: string;
+}): void {
+  console.log(
+    JSON.stringify({ event: "entitlement.shadow_violation", ...entry }),
+  );
+}
+
+export interface QuotaEvaluation {
+  allowed: boolean;
+  usage: number;
+  limit: number | null;
+  mode: EnforcementMode;
+}
+
+async function evaluateQuota(
+  resolved: { organizationId: string; mode: EnforcementMode; effective: EffectiveEntitlements },
+  workspaceId: string | undefined,
+  key: EntitlementKey,
+  increment: number,
+  client: EntitlementDbClient,
+): Promise<QuotaEvaluation> {
+  const limit = resolved.effective.values[key];
+  if (typeof limit !== "number") {
+    // Unlimited (null) or a mis-typed feature value: never blocks.
+    return { allowed: true, usage: 0, limit: null, mode: resolved.mode };
+  }
+  const usage = await getOrganizationUsage(resolved.organizationId, client);
+  const current = usage.byKey[key] ?? 0;
+  // Increment 0 (e.g. re-inviting an email that already holds a seat)
+  // consumes nothing and is allowed even when already over the limit.
+  const allowed = increment <= 0 || current + increment <= limit;
+  if (!allowed && resolved.mode === "SHADOW") {
+    logShadowViolation({
+      organizationId: resolved.organizationId,
+      workspaceId,
+      key,
+      usage: current,
+      limit,
+    });
+  }
+  return { allowed, usage: current, limit, mode: resolved.mode };
+}
+
+function quotaError(
+  resolved: { effective: EffectiveEntitlements },
+  key: EntitlementKey,
+  evaluation: QuotaEvaluation,
+): AppError {
+  const label = ENTITLEMENT_REGISTRY[key].label.toLowerCase();
+  const limit = evaluation.limit ?? 0;
+  return new AppError(
+    `Your ${planName(resolved.effective)} includes ${formatQuantity(key, limit)} ${label} ` +
+      `and ${formatQuantity(key, evaluation.usage)} ${evaluation.usage === 1 ? "is" : "are"} in use. ` +
+      `Contact Nepal Tech to upgrade.`,
+    "PLAN_LIMIT_EXCEEDED",
+    403,
+  );
+}
+
+/**
+ * Assert the organization has room for `increment` more of a quantity
+ * entitlement. Blocks in SOFT/HARD, logs-only in SHADOW.
+ * Pass the transaction client when the create runs in a transaction
+ * (with lockOrganization) so the count matches the insert snapshot.
+ */
+export async function assertQuota(
+  workspaceId: string,
+  key: EntitlementKey,
+  increment = 1,
+  client: EntitlementDbClient = prisma,
+): Promise<void> {
+  const resolved = await resolveWorkspaceEntitlements(workspaceId, client);
+  const evaluation = await evaluateQuota(resolved, workspaceId, key, increment, client);
+  if (!evaluation.allowed && resolved.mode !== "SHADOW") {
+    throw quotaError(resolved, key, evaluation);
+  }
+}
+
+/** Organization-level variant (workspace creation: no workspace yet). */
+export async function assertQuotaForOrganization(
+  organizationId: string,
+  key: EntitlementKey,
+  increment = 1,
+  client: EntitlementDbClient = prisma,
+): Promise<void> {
+  const resolved = await resolveOrganizationEntitlements(organizationId, client);
+  const evaluation = await evaluateQuota(resolved, undefined, key, increment, client);
+  if (!evaluation.allowed && resolved.mode !== "SHADOW") {
+    throw quotaError(resolved, key, evaluation);
+  }
+}
+
+export interface FeatureEvaluation {
+  /** True when the action may proceed (feature on, or SHADOW mode). */
+  allowed: boolean;
+  enabled: boolean;
+  mode: EnforcementMode;
+}
+
+async function evaluateFeature(
+  resolved: { organizationId: string; mode: EnforcementMode; effective: EffectiveEntitlements },
+  workspaceId: string | undefined,
+  key: EntitlementKey,
+): Promise<FeatureEvaluation> {
+  const enabled = resolved.effective.values[key] === true;
+  if (!enabled && resolved.mode === "SHADOW") {
+    logShadowViolation({
+      organizationId: resolved.organizationId,
+      workspaceId,
+      key,
+      limit: false,
+    });
+  }
+  return { allowed: enabled || resolved.mode === "SHADOW", enabled, mode: resolved.mode };
+}
+
+/**
+ * Non-throwing feature check for degradable behavior (e.g. store
+ * grounding: off → knowledge-only, not an error). SHADOW allows and
+ * logs; SOFT/HARD report enabled=false so the caller degrades.
+ */
+export async function checkFeature(
+  workspaceId: string,
+  key: EntitlementKey,
+): Promise<FeatureEvaluation> {
+  const resolved = await resolveWorkspaceEntitlements(workspaceId);
+  return evaluateFeature(resolved, workspaceId, key);
+}
+
+/** Assert a feature is in the plan. Blocks in SOFT/HARD, logs in SHADOW. */
+export async function requireFeature(
+  workspaceId: string,
+  key: EntitlementKey,
+  client: EntitlementDbClient = prisma,
+): Promise<void> {
+  const resolved = await resolveWorkspaceEntitlements(workspaceId, client);
+  const evaluation = await evaluateFeature(resolved, workspaceId, key);
+  if (!evaluation.allowed) {
+    const label = ENTITLEMENT_REGISTRY[key].label;
+    throw new AppError(
+      `${label} is not included in your ${planName(resolved.effective)}. ` +
+        `Contact Nepal Tech to upgrade.`,
+      "FEATURE_NOT_IN_PLAN",
+      403,
+    );
+  }
+}
+
+/**
+ * Lifecycle restriction gate (HARD mode only): READ_ONLY and
+ * SUSPENDED subscriptions cannot perform `action`. SOFT never
+ * restricts by status; SHADOW logs and allows.
+ */
+export async function assertNotRestricted(
+  workspaceId: string,
+  action: string,
+  client: EntitlementDbClient = prisma,
+): Promise<void> {
+  const resolved = await resolveWorkspaceEntitlements(workspaceId, client);
+  const status = resolved.effective.subscription?.status;
+  if (status !== "READ_ONLY" && status !== "SUSPENDED") return;
+  if (resolved.mode === "SHADOW") {
+    logShadowViolation({
+      organizationId: resolved.organizationId,
+      workspaceId,
+      key: "subscription.status",
+      status,
+      action,
+    });
+    return;
+  }
+  if (resolved.mode !== "HARD") return;
+  throw new AppError(
+    status === "SUSPENDED"
+      ? `Your subscription is suspended, so ${action} is unavailable. Contact Nepal Tech to reactivate your account.`
+      : `Your subscription is read-only because payment is overdue, so ${action} is unavailable. Contact Nepal Tech to restore full access.`,
+    "SUBSCRIPTION_RESTRICTED",
+    403,
+  );
+}
+
+/** Outbound sends: the lifecycle gate with send-specific wording. */
+export async function assertSubscriptionAllowsSending(
+  workspaceId: string,
+): Promise<void> {
+  return assertNotRestricted(workspaceId, "sending messages");
+}
+
+/**
+ * Channel-connect gate: lifecycle restriction + channels.max quota.
+ * Reconnecting an existing channel row (same workspace/provider/
+ * external account) never consumes a new slot. The dev-only MOCK
+ * provider is excluded from the count and from quota checks.
+ */
+export async function assertChannelConnectAllowed(
+  workspaceId: string,
+  provider: string,
+  externalAccountId?: string,
+): Promise<void> {
+  await assertNotRestricted(workspaceId, "connecting channels");
+  if (provider === "MOCK") return;
+  if (externalAccountId) {
+    const existing = await prisma.channel.findUnique({
+      where: {
+        workspaceId_provider_externalAccountId: {
+          workspaceId,
+          provider: provider as never,
+          externalAccountId,
+        },
+      },
+      select: { id: true, status: true },
+    });
+    // A live row reconnects in place. A DISCONNECTED row was not
+    // counted, so reviving it consumes a slot again.
+    if (existing && existing.status !== "DISCONNECTED") return;
+  }
+  await assertQuota(workspaceId, "channels.max", 1);
+}
+
+/**
+ * History retention cutoff for conversation lists: SOFT/HARD with a
+ * finite history.retentionDays hides conversations whose last
+ * message is older than the window. SHADOW never filters. Data is
+ * never deleted — upgrading restores visibility.
+ */
+export async function getHistoryRetentionCutoff(
+  workspaceId: string,
+): Promise<Date | null> {
+  const resolved = await resolveWorkspaceEntitlements(workspaceId);
+  if (resolved.mode === "SHADOW") return null;
+  const days = resolved.effective.values["history.retentionDays"];
+  if (typeof days !== "number") return null;
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+}
+
+export interface PlanBanner {
+  kind: "past_due" | "read_only" | "suspended" | "usage_warning";
+  message: string;
+}
+
+/**
+ * Dashboard banner for the active workspace: lifecycle state first
+ * (any mode — the status is real even in SHADOW), then ≥80% usage
+ * warnings in SOFT/HARD. Null when there is nothing to say.
+ */
+export async function getWorkspacePlanBanner(
+  workspaceId: string,
+): Promise<PlanBanner | null> {
+  const resolved = await resolveWorkspaceEntitlements(workspaceId);
+  const subscription = resolved.effective.subscription;
+  if (!subscription) return null;
+
+  if (subscription.status === "SUSPENDED") {
+    return {
+      kind: "suspended",
+      message:
+        "Your subscription is suspended. Incoming messages are still being captured — contact Nepal Tech to reactivate your account.",
+    };
+  }
+  if (subscription.status === "READ_ONLY") {
+    return {
+      kind: "read_only",
+      message:
+        "Your subscription is read-only because payment is overdue. You can read conversations, but sending and changes are paused — contact Nepal Tech to restore full access.",
+    };
+  }
+  if (subscription.status === "PAST_DUE") {
+    const grace = subscription.graceEndsAt;
+    const daysLeft = grace
+      ? Math.max(0, Math.ceil((grace.getTime() - Date.now()) / (24 * 60 * 60 * 1000)))
+      : null;
+    return {
+      kind: "past_due",
+      message:
+        daysLeft !== null
+          ? `Your payment is overdue. Full access continues for ${daysLeft} more day${daysLeft === 1 ? "" : "s"} — contact Nepal Tech to renew.`
+          : "Your payment is overdue — contact Nepal Tech to renew and keep full access.",
+    };
+  }
+
+  if (resolved.mode === "SHADOW") return null;
+  const usage = await getOrganizationUsage(resolved.organizationId);
+  const warnings: string[] = [];
+  for (const key of Object.keys(usage.byKey) as EntitlementKey[]) {
+    const limit = resolved.effective.values[key];
+    const current = usage.byKey[key] ?? 0;
+    if (typeof limit === "number" && limit > 0 && current / limit >= 0.8) {
+      warnings.push(
+        `${ENTITLEMENT_REGISTRY[key].label.toLowerCase()} ${formatQuantity(key, current)}/${formatQuantity(key, limit)}`,
+      );
+    }
+  }
+  if (warnings.length === 0) return null;
+  return {
+    kind: "usage_warning",
+    message: `Approaching your ${planName(resolved.effective)} limits: ${warnings.join(", ")}. Contact Nepal Tech to upgrade before you hit the cap.`,
+  };
+}
