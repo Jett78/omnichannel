@@ -10,6 +10,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
+  ShieldCheck,
   Users,
   X,
 } from "lucide-react";
@@ -37,6 +38,7 @@ export function Sidebar({
   workspaces = [],
   activeWorkspaceId = null,
   user,
+  isPlatformAdmin = false,
   inboxUnreadCount = 0,
   className,
   onNavigate,
@@ -46,6 +48,8 @@ export function Sidebar({
   workspaces?: WorkspaceOption[];
   activeWorkspaceId?: string | null;
   user?: { name: string; email: string };
+  /** Platform superadmin: show the Admin console entry (Phase A). */
+  isPlatformAdmin?: boolean;
   /** Total unread messages across OPEN conversations in the active workspace. */
   inboxUnreadCount?: number;
   className?: string;
@@ -187,6 +191,20 @@ export function Sidebar({
       </nav>
 
       <div className="mt-auto border-t p-3">
+        {isPlatformAdmin ? (
+          <Link
+            href="/admin"
+            onClick={onNavigate}
+            title={collapsed ? "Admin console" : undefined}
+            className={cn(
+              "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+              collapsed && "justify-center px-0",
+            )}
+          >
+            <ShieldCheck className="size-4 shrink-0" />
+            {!collapsed ? <span className="min-w-0 flex-1 truncate">Admin console</span> : null}
+          </Link>
+        ) : null}
         {user ? (
           collapsed ? (
             <div className="flex flex-col items-start gap-2 px-2 pt-3">

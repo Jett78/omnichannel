@@ -27,6 +27,22 @@ export const auth = betterAuth({
   baseURL: env.BETTER_AUTH_URL,
   trustedOrigins: [env.APP_URL, env.BETTER_AUTH_URL],
   database: prismaAdapter(getPrisma(), { provider: "postgresql" }),
+  user: {
+    additionalFields: {
+      // Platform superadmin flag (Phase A). input:false is critical:
+      // sign-up / update-user payloads can never set it — it is only
+      // granted via scripts/make-platform-admin.ts or another platform
+      // admin. Returned on the session so the client can route admins
+      // to /admin after sign-in; the /admin guard still re-reads the
+      // flag from the database (lib/platform-admin.ts).
+      isPlatformAdmin: {
+        type: "boolean",
+        required: false,
+        defaultValue: false,
+        input: false,
+      },
+    },
+  },
   emailAndPassword: {
     enabled: true,
     requireEmailVerification: true,

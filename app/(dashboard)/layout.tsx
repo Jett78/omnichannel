@@ -16,7 +16,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   if (!user) redirect("/api/session-expired");
 
   const activeWorkspace = await getActiveWorkspace(user.id);
-  const [workspaces, notifications, inboxUnreadCount, searchContacts, searchConversations] =
+  const [workspaces, notifications, inboxUnreadCount, searchContacts, searchConversations, dbUser] =
     await Promise.all([
       workspaceService.listWorkspacesForUser(user.id),
       prisma.notification.findMany({
@@ -57,11 +57,19 @@ export default async function DashboardLayout({ children }: { children: ReactNod
             },
           })
         : Promise.resolve([]),
+      // Platform-admin flag from the DB (not the session cookie cache)
+      // so the sidebar's Admin console entry appears/disappears as soon
+      // as the flag changes (Phase A).
+      prisma.user.findUnique({
+        where: { id: user.id },
+        select: { isPlatformAdmin: true },
+      }),
     ]);
 
   return (
     <AppShell
       user={{ name: user.name, email: user.email }}
+      isPlatformAdmin={dbUser?.isPlatformAdmin ?? false}
       inboxUnreadCount={inboxUnreadCount}
       searchContacts={searchContacts.map((c) => ({
         id: c.id,

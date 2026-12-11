@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 export function AppShell({
   children,
   user,
+  isPlatformAdmin = false,
   workspaces = [],
   activeWorkspaceId = null,
   notifications = [],
@@ -25,6 +26,8 @@ export function AppShell({
 }: {
   children: ReactNode;
   user?: { name: string; email: string };
+  /** Shows the Admin console entry in the sidebar (Phase A). */
+  isPlatformAdmin?: boolean;
   workspaces?: WorkspaceOption[];
   activeWorkspaceId?: string | null;
   notifications?: HeaderNotification[];
@@ -66,6 +69,7 @@ export function AppShell({
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspaceId}
         user={user}
+        isPlatformAdmin={isPlatformAdmin}
         inboxUnreadCount={inboxUnreadCount}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebar}
@@ -103,6 +107,7 @@ export function AppShell({
             workspaces={workspaces}
             activeWorkspaceId={activeWorkspaceId}
             user={user}
+            isPlatformAdmin={isPlatformAdmin}
             inboxUnreadCount={inboxUnreadCount}
             className="h-full shadow-xl"
             onNavigate={() => setMobileOpen(false)}

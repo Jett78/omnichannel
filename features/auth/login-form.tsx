@@ -68,10 +68,16 @@ export function LoginForm({
         return;
       }
       // An explicit post-auth destination (e.g. an invitation link)
-      // wins; otherwise route by workspace ownership: none →
-      // onboarding, else dashboard.
+      // wins; otherwise platform admins land on the /admin console
+      // (Phase A), and everyone else routes by workspace ownership:
+      // none → onboarding, else dashboard.
       if (nextPath) {
         router.push(nextPath);
+        router.refresh();
+        return;
+      }
+      if (result.data?.user?.isPlatformAdmin === true) {
+        router.push("/admin");
         router.refresh();
         return;
       }
