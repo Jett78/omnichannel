@@ -32,7 +32,17 @@ import type { Prisma } from "@/generated/prisma/client";
  *
  * Rules enforced here (these are about plan integrity, not customer
  * usage — usage enforcement is Phase D):
- *  - PUBLISHED plans are immutable; change = clone to a new version.
+ *  - Plans are editable in place (Jeet, 2026-12-11, superseding the
+ *    Phase C published-immutable rule): entitlement edits apply to
+ *    current subscribers immediately (the entitlement engine reads
+ *    PlanEntitlement rows live); price edits apply from the next
+ *    invoice/quote (billing reads PlanPrice at invoice creation —
+ *    already-issued invoices and paid periods never change).
+ *    Clone-to-new-version remains available for staged changes.
+ *  - Delete: a plan with any subscription/billing history is
+ *    ARCHIVED instead of hard-deleted (hidden, unassignable,
+ *    existing subscribers unaffected). Zero-history plans hard-delete.
+ *    The Internal plan can be edited but never archived/deleted.
  *  - One current (non-CANCELLED) subscription per organization; plan
  *    changes cancel the old row and create a new one (history kept).
  *  - Entitlement keys must exist in the code registry.
@@ -77,6 +87,14 @@ export const platformPlansService = {
           where: { status: { not: "CANCELLED" } },
           select: { id: true },
         },
+        _count: {
+          select: {
+            subscriptions: true,
+            pendingSubscriptions: true,
+            billingRequests: true,
+            invoiceTargets: true,
+          },
+        },
       },
     });
     return plans.map((plan) => ({
@@ -95,10 +113,19 @@ export const platformPlansService = {
         amount: p.amount,
         compareAtAmount: p.compareAtAmount,
       })),
-      entitlements: Object.fromEntries(
-        plan.entitlements.map((e) => [e.key, e.value]),
-      ) as Record<string, unknown>,
+      entitlements: Object.fromEntries(plan.entitlements.map((e) => [e.key, e.value])) as Record<
+        string,
+        unknown
+      >,
       subscriberCount: plan.subscriptions.length,
+      /** All subscription rows ever (incl. cancelled) — delete guard. */
+      totalSubscriptionCount: plan._count.subscriptions,
+      /** Any history referencing this plan blocks hard delete. */
+      historyCount:
+        plan._count.subscriptions +
+        plan._count.pendingSubscriptions +
+        plan._count.billingRequests +
+        plan._count.invoiceTargets,
     }));
   },
 
@@ -120,11 +147,10 @@ export const platformPlansService = {
     let entitlements: { key: string; value: Prisma.InputJsonValue }[] = ENTITLEMENT_KEYS.map(
       (key) => ({ key, value: ENTITLEMENT_REGISTRY[key].default as Prisma.InputJsonValue }),
     );
-    let prices: { interval: "MONTH" | "YEAR"; amount: number; compareAtAmount: number | null }[] =
-      [
-        { interval: "YEAR", amount: 0, compareAtAmount: null },
-        { interval: "MONTH", amount: 0, compareAtAmount: null },
-      ];
+    let prices: { interval: "MONTH" | "YEAR"; amount: number; compareAtAmount: number | null }[] = [
+      { interval: "YEAR", amount: 0, compareAtAmount: null },
+      { interval: "MONTH", amount: 0, compareAtAmount: null },
+    ];
 
     if (input.cloneFromPlanId) {
       const source = await planWithCounts(input.cloneFromPlanId);
@@ -168,17 +194,51 @@ export const platformPlansService = {
     return plan;
   },
 
-  /** Edit a DRAFT plan. Published/archived plans are immutable. */
+  /**
+   * Edit a plan in place (any status). Entitlement changes apply to
+   * current subscribers immediately; price changes apply from the
+   * next invoice/quote. Audit metadata lists the changed fields.
+   */
   async updatePlan(admin: PlatformAdmin, planId: string, rawInput: UpdatePlanInput) {
     const input = updatePlanSchema.parse(rawInput);
-    const plan = await prisma.plan.findUnique({ where: { id: planId } });
+    const plan = await prisma.plan.findUnique({
+      where: { id: planId },
+      include: { prices: true, entitlements: true },
+    });
     if (!plan) throw AppError.notFound("Plan not found");
-    if (plan.status !== "DRAFT") {
-      throw AppError.badRequest(
-        `Plan ${plan.code} v${plan.version} is ${plan.status} and immutable — clone it to a new version to change it`,
-      );
-    }
     if (input.entitlements) assertEntitlementEntries(input.entitlements);
+
+    const changed: string[] = [];
+    if (input.name !== undefined && input.name !== plan.name) changed.push("name");
+    if (input.description !== undefined && input.description !== plan.description)
+      changed.push("description");
+    if (input.trialDays !== undefined && input.trialDays !== plan.trialDays)
+      changed.push("trialDays");
+    if (input.isPublic !== undefined && input.isPublic !== plan.isPublic) changed.push("isPublic");
+    if (input.sortOrder !== undefined && input.sortOrder !== plan.sortOrder)
+      changed.push("sortOrder");
+    if (input.prices) {
+      for (const price of input.prices) {
+        const existing = plan.prices.find(
+          (p) => p.interval === price.interval && p.currency === "NPR",
+        );
+        if (
+          !existing ||
+          existing.amount !== price.amount ||
+          existing.compareAtAmount !== (price.compareAtAmount ?? null)
+        ) {
+          changed.push(`price.${price.interval}`);
+        }
+      }
+    }
+    if (input.entitlements) {
+      const current = new Map(plan.entitlements.map((e) => [e.key, e.value]));
+      for (const [key, value] of Object.entries(input.entitlements)) {
+        if (JSON.stringify(current.get(key) ?? null) !== JSON.stringify(value ?? null)) {
+          changed.push(`entitlement.${key}`);
+        }
+      }
+    }
 
     await prisma.$transaction(async (tx) => {
       await tx.plan.update({
@@ -222,10 +282,19 @@ export const platformPlansService = {
         }
       }
     });
+    const subscriberCount = await prisma.subscription.count({
+      where: { planId, status: { not: "CANCELLED" } },
+    });
     await logPlatformAction(admin, "plan.updated", {
       targetType: "plan",
       targetId: planId,
-      metadata: { code: plan.code, version: plan.version },
+      metadata: {
+        code: plan.code,
+        version: plan.version,
+        status: plan.status,
+        changed,
+        subscriberCount,
+      },
     });
     return planWithCounts(planId);
   },
@@ -233,16 +302,20 @@ export const platformPlansService = {
   async setPlanStatus(admin: PlatformAdmin, planId: string, status: "PUBLISHED" | "ARCHIVED") {
     const plan = await prisma.plan.findUnique({ where: { id: planId } });
     if (!plan) throw AppError.notFound("Plan not found");
-    if (status === "PUBLISHED" && plan.status !== "DRAFT") {
-      throw AppError.badRequest(`Only a DRAFT plan can be published (this one is ${plan.status})`);
+    if (status === "ARCHIVED" && plan.code === "internal") {
+      throw AppError.badRequest("The Internal plan cannot be archived or deleted");
+    }
+    if (status === "PUBLISHED" && plan.status === "PUBLISHED") {
+      return plan;
     }
     if (status === "ARCHIVED" && plan.status === "ARCHIVED") {
       return plan;
     }
+    const unarchiving = status === "PUBLISHED" && plan.status === "ARCHIVED";
     const updated = await prisma.plan.update({ where: { id: planId }, data: { status } });
     await logPlatformAction(
       admin,
-      status === "PUBLISHED" ? "plan.published" : "plan.archived",
+      status === "ARCHIVED" ? "plan.archived" : unarchiving ? "plan.unarchived" : "plan.published",
       {
         targetType: "plan",
         targetId: planId,
@@ -250,6 +323,65 @@ export const platformPlansService = {
       },
     );
     return updated;
+  },
+
+  /**
+   * Delete a plan. Zero-history plans hard-delete (prices and
+   * entitlements cascade). A plan referenced by any subscription
+   * (current or historical), pending plan change, billing request
+   * or invoice target is ARCHIVED instead: hidden from assignment,
+   * existing subscribers keep working on it. Internal is protected.
+   */
+  async deletePlan(admin: PlatformAdmin, planId: string) {
+    const plan = await prisma.plan.findUnique({
+      where: { id: planId },
+      include: {
+        _count: {
+          select: {
+            subscriptions: true,
+            pendingSubscriptions: true,
+            billingRequests: true,
+            invoiceTargets: true,
+          },
+        },
+      },
+    });
+    if (!plan) throw AppError.notFound("Plan not found");
+    if (plan.code === "internal") {
+      throw AppError.badRequest("The Internal plan cannot be archived or deleted");
+    }
+    const historyCount =
+      plan._count.subscriptions +
+      plan._count.pendingSubscriptions +
+      plan._count.billingRequests +
+      plan._count.invoiceTargets;
+    if (historyCount > 0) {
+      if (plan.status !== "ARCHIVED") {
+        await prisma.plan.update({ where: { id: planId }, data: { status: "ARCHIVED" } });
+      }
+      await logPlatformAction(admin, "plan.archived", {
+        targetType: "plan",
+        targetId: planId,
+        metadata: {
+          code: plan.code,
+          version: plan.version,
+          name: plan.name,
+          via: "delete",
+          subscriptions: plan._count.subscriptions,
+          pendingSubscriptions: plan._count.pendingSubscriptions,
+          billingRequests: plan._count.billingRequests,
+          invoiceTargets: plan._count.invoiceTargets,
+        },
+      });
+      return { id: planId, deleted: false, archived: true, historyCount };
+    }
+    await prisma.plan.delete({ where: { id: planId } });
+    await logPlatformAction(admin, "plan.deleted", {
+      targetType: "plan",
+      targetId: planId,
+      metadata: { code: plan.code, version: plan.version, name: plan.name },
+    });
+    return { id: planId, deleted: true, archived: false, historyCount: 0 };
   },
 
   async listSubscriptions() {
@@ -337,11 +469,10 @@ export const platformPlansService = {
       : null;
     const periodEnd = input.currentPeriodEnd
       ? new Date(input.currentPeriodEnd)
-      : trialEndsAt ??
+      : (trialEndsAt ??
         new Date(
-          now.getTime() +
-            (input.billingInterval === "YEAR" ? 365 : 30) * 24 * 60 * 60 * 1000,
-        );
+          now.getTime() + (input.billingInterval === "YEAR" ? 365 : 30) * 24 * 60 * 60 * 1000,
+        ));
 
     const subscription = await prisma.$transaction(async (tx) => {
       const previous = await tx.subscription.findFirst({
@@ -564,6 +695,99 @@ export const platformPlansService = {
         return { organization, effective, usage };
       }),
     );
+  },
+
+  /**
+   * Table summaries for /admin/subscriptions: current subscription
+   * plus seat/channel usage vs effective limits and open-invoice
+   * state, so the list scans without expanding every organization.
+   */
+  async listSubscriptionSummaries() {
+    const rows = await this.listSubscriptions();
+    const openInvoices = await prisma.invoice.groupBy({
+      by: ["organizationId"],
+      where: { status: "OPEN" },
+      _count: { _all: true },
+      _sum: { total: true },
+    });
+    const openByOrg = new Map(openInvoices.map((row) => [row.organizationId, row]));
+    return Promise.all(
+      rows.map(async (row) => {
+        const [effective, usage] = await Promise.all([
+          getEffectiveEntitlements(row.organization.id),
+          getOrganizationUsage(row.organization.id),
+        ]);
+        const open = openByOrg.get(row.organization.id);
+        return {
+          ...row,
+          usageSummary: {
+            seats: usage.byKey["members.max"] ?? 0,
+            seatsLimit: effective.values["members.max"],
+            channels: usage.byKey["channels.max"] ?? 0,
+            channelsLimit: effective.values["channels.max"],
+          },
+          openInvoiceCount: open?._count._all ?? 0,
+          openInvoiceTotal: open?._sum.total ?? 0,
+        };
+      }),
+    );
+  },
+
+  /**
+   * Everything the subscription detail page shows for one
+   * organization: current row, effective entitlements + usage,
+   * subscription history, recent invoices and payments.
+   */
+  async subscriptionDetail(organizationId: string) {
+    const organization = await prisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { id: true, name: true, slug: true, createdAt: true },
+    });
+    if (!organization) return null;
+    const [rows, effective, usage, history, invoices, payments] = await Promise.all([
+      this.listSubscriptions(),
+      getEffectiveEntitlements(organizationId),
+      getOrganizationUsage(organizationId),
+      prisma.subscription.findMany({
+        where: { organizationId },
+        orderBy: { createdAt: "desc" },
+        include: { plan: { select: { id: true, code: true, version: true, name: true } } },
+      }),
+      prisma.invoice.findMany({
+        where: { organizationId },
+        orderBy: { createdAt: "desc" },
+        take: 10,
+        select: {
+          id: true,
+          number: true,
+          status: true,
+          kind: true,
+          total: true,
+          currency: true,
+          issuedAt: true,
+          dueAt: true,
+          paidAt: true,
+          createdAt: true,
+        },
+      }),
+      prisma.payment.findMany({
+        where: { organizationId },
+        orderBy: { paidAt: "desc" },
+        take: 10,
+        select: {
+          id: true,
+          amount: true,
+          currency: true,
+          method: true,
+          status: true,
+          providerRef: true,
+          paidAt: true,
+          invoice: { select: { number: true } },
+        },
+      }),
+    ]);
+    const row = rows.find((r) => r.organization.id === organizationId) ?? null;
+    return { organization, row, effective, usage, history, invoices, payments };
   },
 
   /** Current subscription + effective entitlements for one organization. */

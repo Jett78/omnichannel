@@ -12,7 +12,7 @@
  *
  * Proves:
  *  - launch plans seeded/migrated with correct prices and limits;
- *  - draft plan create/edit/publish, published immutability, clone v2;
+ *  - draft plan create/edit/publish, published edit-in-place, clone v2;
  *  - assign Starter trial → effective entitlements; add-on raises a
  *    limit; override replaces a value; expired override ignored;
  *  - usage numbers from real rows; over-limit shown in the shadow
@@ -130,7 +130,7 @@ async function main(): Promise<void> {
     internal?.isPublic === false && internal?.entitlements["members.max"] === null,
   );
 
-  // ── Draft → edit → publish → immutable → clone v2 ──────────────────
+  // ── Draft → edit → publish → edit in place → clone v2 ──────────────────
   const probeCode = `probe-${runId}`;
   cleanupPlanCodes.push(probeCode);
   const created = await request("POST", "/api/admin/plans", superadmin.cookie, {
@@ -140,7 +140,9 @@ async function main(): Promise<void> {
   });
   check(
     "create draft plan (clone starter) → 201 DRAFT v1",
-    created.status === 201 && created.json?.plan?.status === "DRAFT" && created.json?.plan?.version === 1,
+    created.status === 201 &&
+      created.json?.plan?.status === "DRAFT" &&
+      created.json?.plan?.version === 1,
     `got ${created.status}`,
   );
   const draftId = created.json?.plan?.id as string;
@@ -160,8 +162,8 @@ async function main(): Promise<void> {
     entitlements: { "members.max": 99 },
   });
   check(
-    "editing published plan rejected (immutable) → 400",
-    editPublished.status === 400,
+    "editing published plan in place → 200 (Jeet 2026-12-11)",
+    editPublished.status === 200,
     `got ${editPublished.status}`,
   );
 
@@ -250,7 +252,11 @@ async function main(): Promise<void> {
     { name: `Probe Plans WS ${runId}`, ownerUserId: ownerRow.id },
   );
   const workspace = wsRes.json?.workspace;
-  check("create workspace under org → 201", wsRes.status === 201 && Boolean(workspace?.id), `got ${wsRes.status}`);
+  check(
+    "create workspace under org → 201",
+    wsRes.status === 201 && Boolean(workspace?.id),
+    `got ${wsRes.status}`,
+  );
 
   // Two extra members → 3 seats on a 2-seat plan (over limit).
   for (const label of ["a", "b"]) {
@@ -386,11 +392,7 @@ async function main(): Promise<void> {
     `got ${row?.effective?.values?.["channels.max"]}`,
   );
 
-  const removed = await request(
-    "DELETE",
-    `/api/admin/overrides/${overrideId}`,
-    superadmin.cookie,
-  );
+  const removed = await request("DELETE", `/api/admin/overrides/${overrideId}`, superadmin.cookie);
   check("delete override → 200", removed.status === 200, `got ${removed.status}`);
   row = await usageRow();
   check(
@@ -451,9 +453,13 @@ async function main(): Promise<void> {
   const actionSet = new Set(auditActions.map((a) => a.action));
   check(
     "audit log has plan/subscription/add-on/override actions",
-    ["plan.created", "plan.published", "subscription.assigned", "subscription.addon_set", "entitlement.override_created"].every(
-      (a) => actionSet.has(a),
-    ),
+    [
+      "plan.created",
+      "plan.published",
+      "subscription.assigned",
+      "subscription.addon_set",
+      "entitlement.override_created",
+    ].every((a) => actionSet.has(a)),
     [...actionSet].join(","),
   );
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { Building2, Layers, Plus } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
@@ -140,112 +141,151 @@ export function OrganizationsManager({
           return (
             <section
               key={organization.id}
-              className="bg-card rounded-2xl border"
+              className="bg-card overflow-hidden rounded-2xl border"
               aria-label={`Organization ${organization.name}`}
             >
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-4 py-3 sm:px-5">
-                <Building2 className="text-muted-foreground size-4 shrink-0 translate-y-0.5" />
-                <h3 className="text-sm font-semibold">{organization.name}</h3>
-                <span className="text-muted-foreground font-mono text-xs">/{organization.slug}</span>
-                <a
-                  href="/admin/subscriptions"
-                  className="bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300 rounded-full px-2 py-0.5 text-xs font-medium"
-                  title="Manage subscription"
-                >
-                  {organization.planLabel ?? "No plan assigned"}
-                </a>
-                <span className="text-muted-foreground ml-auto text-xs tabular-nums">
-                  {organization.workspaceCount} workspace
-                  {organization.workspaceCount === 1 ? "" : "s"} · {organization.memberCount}{" "}
-                  member{organization.memberCount === 1 ? "" : "s"} · since{" "}
-                  {organization.createdLabel}
+              {/* Organization header — the customer. Workspaces nest below. */}
+              <div className="bg-muted/30 flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-4 sm:px-5">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-300">
+                  <Building2 className="size-5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="text-muted-foreground text-[11px] font-semibold tracking-wider uppercase">
+                      Organization
+                    </span>
+                    <Link
+                      href="/admin/subscriptions"
+                      className="bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300 rounded-full px-2 py-0.5 text-xs font-medium"
+                      title="Manage subscription"
+                    >
+                      {organization.planLabel ?? "No plan assigned"}
+                    </Link>
+                  </div>
+                  <h3 className="mt-0.5 truncate text-base font-semibold">{organization.name}</h3>
+                </div>
+                <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+                  Customer since {organization.createdLabel}
                 </span>
               </div>
 
-              {organization.workspaces.length === 0 ? (
-                <p className="text-muted-foreground px-4 py-4 text-sm sm:px-5">
-                  No workspaces yet — create the first one below.
-                </p>
-              ) : (
-                <ul className="divide-y">
-                  {organization.workspaces.map((workspace) => (
-                    <li
-                      key={workspace.id}
-                      className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-4 py-3 sm:px-5"
-                    >
-                      <Layers className="text-muted-foreground size-4 shrink-0 translate-y-0.5" />
-                      <span className="text-sm font-medium">{workspace.name}</span>
-                      <span className="text-muted-foreground font-mono text-xs">
-                        /{workspace.slug}
-                      </span>
-                      <span className="text-muted-foreground ml-auto text-xs tabular-nums">
-                        {workspace.memberCount} member{workspace.memberCount === 1 ? "" : "s"} ·{" "}
-                        {workspace.channelCount} channel{workspace.channelCount === 1 ? "" : "s"}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <div className="flex flex-col gap-4 px-4 py-4 sm:px-5">
+                {/* Workspaces belonging to this organization */}
+                <div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <h4 className="text-sm font-semibold">Workspaces</h4>
+                    <span className="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-xs font-medium tabular-nums">
+                      {organization.workspaceCount}
+                    </span>
+                    <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+                      {organization.memberCount} member
+                      {organization.memberCount === 1 ? "" : "s"} across this organization
+                    </span>
+                  </div>
 
-              <form
-                className="flex flex-wrap items-end gap-3 border-t px-4 py-4 sm:px-5"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void createWorkspace(organization.id);
-                }}
-              >
-                <div className="min-w-48 flex-1">
-                  <Label htmlFor={`ws-name-${organization.id}`}>New workspace</Label>
-                  <Input
-                    id={`ws-name-${organization.id}`}
-                    className="mt-1.5"
-                    value={draft.name}
-                    onChange={(e) =>
-                      setWorkspaceDrafts((prev) => ({
-                        ...prev,
-                        [organization.id]: { ...draft, name: e.target.value },
-                      }))
-                    }
-                    placeholder="Workspace name"
-                    required
-                    minLength={2}
-                    maxLength={80}
-                  />
+                  {organization.workspaces.length === 0 ? (
+                    <p className="text-muted-foreground bg-muted/30 mt-2.5 rounded-xl border border-dashed px-3.5 py-4 text-sm">
+                      No workspaces yet — add the first one below.
+                    </p>
+                  ) : (
+                    <ul className="bg-muted/30 mt-2.5 divide-y overflow-hidden rounded-xl border">
+                      {organization.workspaces.map((workspace) => (
+                        <li
+                          key={workspace.id}
+                          className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2.5"
+                        >
+                          <span className="bg-card text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-lg border">
+                            <Layers className="size-4" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium">
+                              {workspace.name}
+                            </span>
+                            <span className="text-muted-foreground block truncate font-mono text-xs">
+                              /{workspace.slug}
+                            </span>
+                          </span>
+                          <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+                            {workspace.memberCount} member
+                            {workspace.memberCount === 1 ? "" : "s"} · {workspace.channelCount}{" "}
+                            channel{workspace.channelCount === 1 ? "" : "s"}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
-                <div className="min-w-56 flex-1">
-                  <Label htmlFor={`ws-owner-${organization.id}`}>Owner</Label>
-                  <select
-                    id={`ws-owner-${organization.id}`}
-                    className="border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm"
-                    value={draft.ownerUserId}
-                    onChange={(e) =>
-                      setWorkspaceDrafts((prev) => ({
-                        ...prev,
-                        [organization.id]: { ...draft, ownerUserId: e.target.value },
-                      }))
-                    }
-                    required
-                  >
-                    <option value="" disabled>
-                      Choose the workspace owner…
-                    </option>
-                    {owners.map((owner) => (
-                      <option key={owner.id} value={owner.id}>
-                        {owner.name} ({owner.email})
+
+                <form
+                  className="bg-muted/30 flex flex-wrap items-end gap-3 rounded-xl border p-3.5"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void createWorkspace(organization.id);
+                  }}
+                >
+                  <div className="w-full">
+                    <h4 className="text-sm font-semibold">Add workspace</h4>
+                    <p className="text-muted-foreground mt-0.5 truncate text-xs">
+                      Creates a new workspace under {organization.name}.
+                    </p>
+                  </div>
+                  <div className="min-w-48 flex-1">
+                    <Label htmlFor={`ws-name-${organization.id}`}>Workspace name</Label>
+                    <Input
+                      id={`ws-name-${organization.id}`}
+                      className="mt-1.5"
+                      value={draft.name}
+                      onChange={(e) =>
+                        setWorkspaceDrafts((prev) => ({
+                          ...prev,
+                          [organization.id]: { ...draft, name: e.target.value },
+                        }))
+                      }
+                      placeholder="Workspace name"
+                      required
+                      minLength={2}
+                      maxLength={80}
+                    />
+                  </div>
+                  <div className="min-w-56 flex-1">
+                    <Label htmlFor={`ws-owner-${organization.id}`}>Owner</Label>
+                    <select
+                      id={`ws-owner-${organization.id}`}
+                      className="border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm"
+                      value={draft.ownerUserId}
+                      onChange={(e) =>
+                        setWorkspaceDrafts((prev) => ({
+                          ...prev,
+                          [organization.id]: { ...draft, ownerUserId: e.target.value },
+                        }))
+                      }
+                      required
+                    >
+                      <option value="" disabled>
+                        Choose the workspace owner…
                       </option>
-                    ))}
-                  </select>
-                </div>
-                <Button type="submit" variant="outline" disabled={workspacePending === organization.id}>
-                  <Plus className="size-4" />
-                  {workspacePending === organization.id ? "Creating…" : "Create workspace"}
-                </Button>
-                {error ? (
-                  <p className="text-destructive w-full text-sm" role="alert">
-                    {error}
-                  </p>
-                ) : null}
-              </form>
+                      {owners.map((owner) => (
+                        <option key={owner.id} value={owner.id}>
+                          {owner.name} ({owner.email})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <Button
+                    type="submit"
+                    variant="outline"
+                    disabled={workspacePending === organization.id}
+                  >
+                    <Plus className="size-4" />
+                    {workspacePending === organization.id ? "Creating…" : "Create workspace"}
+                  </Button>
+                  {error ? (
+                    <p className="text-destructive w-full text-sm" role="alert">
+                      {error}
+                    </p>
+                  ) : null}
+                </form>
+              </div>
             </section>
           );
         })
