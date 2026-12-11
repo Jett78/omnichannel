@@ -1,0 +1,130 @@
+"use client";
+
+import {
+  ArrowLeft,
+  BarChart3,
+  Building2,
+  CreditCard,
+  Layers,
+  LayoutDashboard,
+  Receipt,
+  ScrollText,
+  ShieldCheck,
+  Users,
+} from "lucide-react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+
+import { AvatarWithBadge } from "@/components/avatar-with-badge";
+import { LogoutButton } from "@/components/layout/logout-button";
+import { cn } from "@/lib/utils";
+
+/**
+ * Superadmin console navigation (Phase A). Only Overview exists so
+ * far; the remaining sections are listed disabled with the phase that
+ * will build them, so the console shape is visible without linking to
+ * routes that do not exist yet.
+ */
+const NAV_ITEMS = [
+  { href: "/admin", label: "Overview", icon: LayoutDashboard, phase: null },
+  { href: "/admin/organizations", label: "Organizations", icon: Building2, phase: "B" },
+  { href: "/admin/users", label: "Users", icon: Users, phase: "B" },
+  { href: "/admin/workspaces", label: "Workspaces", icon: Layers, phase: "B" },
+  { href: "/admin/plans", label: "Plans", icon: CreditCard, phase: "C" },
+  { href: "/admin/subscriptions", label: "Subscriptions", icon: Receipt, phase: "C" },
+  { href: "/admin/usage", label: "Usage", icon: BarChart3, phase: "D" },
+  { href: "/admin/audit", label: "Audit log", icon: ScrollText, phase: "B" },
+] as const;
+
+export function AdminSidebar({ admin }: { admin: { name: string; email: string } }) {
+  const pathname = usePathname();
+  return (
+    <aside className="bg-sidebar text-sidebar-foreground flex w-full shrink-0 flex-col border-b md:sticky md:top-0 md:h-screen md:w-64 md:border-r md:border-b-0">
+      <div className="flex h-14 items-center gap-2 border-b px-4">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-white">
+          <ShieldCheck className="size-4" />
+        </span>
+        <div className="min-w-0 flex-1 leading-tight">
+          <p className="truncate text-sm font-semibold">Admin console</p>
+          <p className="text-muted-foreground truncate text-xs">Platform superadmin</p>
+        </div>
+      </div>
+
+      <nav
+        className="flex gap-1 overflow-x-auto px-3 py-3 md:flex-col md:overflow-y-auto md:py-4"
+        aria-label="Admin navigation"
+      >
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          if (item.phase) {
+            return (
+              <span
+                key={item.href}
+                aria-disabled="true"
+                title={`Coming in Phase ${item.phase}`}
+                className="text-muted-foreground/60 flex shrink-0 cursor-not-allowed items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium whitespace-nowrap"
+              >
+                <Icon className="size-4 shrink-0" />
+                <span className="min-w-0 flex-1">{item.label}</span>
+                <span className="bg-muted text-muted-foreground rounded-full px-1.5 py-0.5 text-[10px] font-semibold">
+                  Phase {item.phase}
+                </span>
+              </span>
+            );
+          }
+          const active = pathname === item.href;
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={cn(
+                "relative flex shrink-0 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors",
+                active
+                  ? "bg-sidebar-accent text-sidebar-accent-foreground font-semibold before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-full before:bg-brand"
+                  : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+              )}
+            >
+              <Icon className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1">{item.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+
+      <div className="mt-auto hidden border-t p-3 md:block">
+        <Link
+          href="/dashboard"
+          className="text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors"
+        >
+          <ArrowLeft className="size-4 shrink-0" />
+          Back to customer app
+        </Link>
+        <div className="bg-sidebar-accent/60 mt-2 flex items-center gap-2.5 rounded-xl px-2.5 py-2">
+          <AvatarWithBadge name={admin.name || admin.email} size="sm" />
+          <div className="min-w-0 flex-1 leading-tight">
+            <p className="truncate text-sm font-medium">{admin.name}</p>
+            <p className="text-muted-foreground truncate text-xs">{admin.email}</p>
+          </div>
+          <LogoutButton iconOnly />
+        </div>
+      </div>
+
+      {/* Mobile: identity + exit actions under the nav strip. */}
+      <div className="flex items-center gap-2.5 border-t px-4 py-2.5 md:hidden">
+        <AvatarWithBadge name={admin.name || admin.email} size="sm" />
+        <div className="min-w-0 flex-1 leading-tight">
+          <p className="truncate text-sm font-medium">{admin.name}</p>
+          <p className="text-muted-foreground truncate text-xs">{admin.email}</p>
+        </div>
+        <Link
+          href="/dashboard"
+          className="text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-2 text-sm font-medium"
+        >
+          <ArrowLeft className="size-4" />
+          App
+        </Link>
+        <LogoutButton iconOnly />
+      </div>
+    </aside>
+  );
+}

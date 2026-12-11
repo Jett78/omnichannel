@@ -118,6 +118,14 @@ model User {
   image         String?
   /** Settings → Notification preferences (see lib/notification-preferences.ts). */
   notificationPreferences Json?
+  /**
+   * Platform superadmin (Phase A): operates the /admin console across
+   * ALL workspaces. Separate from workspace roles (lib/permissions.ts).
+   * Only ever set by scripts/make-platform-admin.ts or another platform
+   * admin — Better Auth exposes it with input:false so sign-up payloads
+   * cannot self-grant (see lib/auth.ts, lib/platform-admin.ts).
+   */
+  isPlatformAdmin Boolean @default(false)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -128,6 +136,7 @@ model User {
   messages      Message[]                @relation("MessageSenderUser")
   invitations   Invitation[]             @relation("InvitationInviter")
   auditLogs     AuditLog[]
+  platformAuditLogs PlatformAuditLog[]   @relation("PlatformAuditActor")
   assignments   ConversationAssignment[] @relation("AssignmentAssignee")
   assignedBy    ConversationAssignment[] @relation("AssignmentAssigner")
   notifications Notification[]
@@ -634,6 +643,30 @@ model AuditLog {
   actor     User?     @relation(fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([workspaceId, createdAt])
+}
+
+/**
+ * Platform-level audit trail (Phase A) for superadmin actions in
+ * /admin. Unlike AuditLog this is NOT workspace-scoped — provisioning
+ * and plan changes happen above any single workspace. actorEmail is a
+ * snapshot so the record stays readable if the actor account is later
+ * deleted (actorId then goes null); script-driven actions record
+ * actorEmail "system:script" with no actorId.
+ */
+model PlatformAuditLog {
+  id          String   @id @default(cuid())
+  actorId     String?
+  actorEmail  String
+  action      String
+  targetType  String?
+  targetId    String?
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  actor User? @relation("PlatformAuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([action])
 }
 
 // ─── Automation (Phase 13B) ─────────────────────────────────────────

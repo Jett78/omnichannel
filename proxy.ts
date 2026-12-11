@@ -1,11 +1,24 @@
 import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
 
+import { getPlatformAdminFromHeaders } from "@/lib/platform-admin-check";
+
 /**
- * Next 16 proxy (formerly middleware) — OPTIMISTIC route protection
- * only: it checks for the presence of a Better Auth session cookie,
- * not its validity. The real gate is the server-side session check in
- * app/(dashboard)/layout.tsx and in every API route.
+ * Next 16 proxy (formerly middleware).
+ *
+ * Customer routes: OPTIMISTIC protection only — presence of a Better
+ * Auth session cookie, not its validity. The real gate is the
+ * server-side session check in app/(dashboard)/layout.tsx and in
+ * every API route.
+ *
+ * /admin (Phase A) is the exception: it gets a REAL check here
+ * (session + fresh isPlatformAdmin DB read). With Cache Components
+ * the page streams behind a 200 shell, so a layout/page guard alone
+ * cannot produce a 404 status — and customers must not learn /admin
+ * exists. Non-admins are rewritten to the not-found route before
+ * streaming starts, giving a genuine 404 with the standard body.
+ * The layout/page guards (lib/platform-admin.ts) stay as defense in
+ * depth. Matcher is scoped so this DB check runs only for /admin.
  */
 const PROTECTED_PREFIXES = [
   "/dashboard",
@@ -20,9 +33,17 @@ const PROTECTED_PREFIXES = [
 ];
 const AUTH_PREFIXES = ["/login", "/register"];
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const sessionCookie = getSessionCookie(request);
+
+  if (pathname === "/admin" || pathname.startsWith("/admin/")) {
+    const admin = sessionCookie ? await getPlatformAdminFromHeaders(request.headers) : null;
+    if (!admin) {
+      return NextResponse.rewrite(new URL("/_not-found", request.url));
+    }
+    return NextResponse.next();
+  }
 
   const isProtected = PROTECTED_PREFIXES.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
@@ -43,6 +64,7 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
+    "/admin/:path*",
     "/dashboard/:path*",
     "/inbox/:path*",
     "/contacts/:path*",
