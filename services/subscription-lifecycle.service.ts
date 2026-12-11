@@ -3,6 +3,7 @@ import {
   type SubscriptionLifecycleNotice,
 } from "@/lib/mail";
 import { prisma } from "@/lib/prisma";
+import { runBillingSweep } from "@/services/billing.service";
 
 /**
  * Subscription lifecycle sweep (Phase D).
@@ -132,7 +133,15 @@ async function transition(
 
 export async function runLifecycleSweep(
   now: Date = new Date(),
-): Promise<{ transitions: LifecycleTransition[] }> {
+): Promise<{
+  transitions: LifecycleTransition[];
+  planChanges: { organizationId: string; organizationName: string; toPlan: string }[];
+  reminders: number;
+}> {
+  // Phase E billing first: a scheduled downgrade whose period ended
+  // switches plan (with a renewal invoice) instead of going
+  // PAST_DUE on the old plan; overdue invoices get dunning reminders.
+  const billing = await runBillingSweep(now);
   const candidates = await prisma.subscription.findMany({
     where: { status: { in: ["TRIALING", "ACTIVE", "PAST_DUE", "READ_ONLY"] } },
     select: {
@@ -200,5 +209,5 @@ export async function runLifecycleSweep(
     }
   }
 
-  return { transitions };
+  return { transitions, planChanges: billing.planChanges, reminders: billing.reminders };
 }

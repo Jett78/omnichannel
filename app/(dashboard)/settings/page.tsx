@@ -14,6 +14,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { notificationService } from "@/services/notification.service";
 import { outgoingWebhookService } from "@/services/outgoing-webhook.service";
+import { billingService } from "@/services/billing.service";
 import { platformPlansService } from "@/services/platform-plans.service";
 import { storeConnectionService } from "@/services/store.service";
 import { workspaceService } from "@/services/workspace.service";
@@ -55,6 +56,12 @@ export default async function SettingsPage() {
         .organizationEntitlements(active.organizationId, active.id)
         .catch(() => null)
     : null;
+  const billing = canManage
+    ? await billingService.customerBilling(active.organizationId).catch(() => null)
+    : null;
+  const pendingPlanName = billing?.pendingPlanId
+    ? (billing.plans.find((plan) => plan.id === billing.pendingPlanId)?.name ?? null)
+    : null;
 
   return (
     <div className="flex flex-col gap-6">
@@ -84,7 +91,22 @@ export default async function SettingsPage() {
       />
 
       {planUsage ? (
-        <PlanUsage effective={planUsage.effective} usage={planUsage.usage} />
+        <PlanUsage
+          effective={planUsage.effective}
+          usage={planUsage.usage}
+          workspaceId={active.id}
+          billing={
+            billing
+              ? {
+                  invoices: billing.invoices,
+                  pendingRequest: billing.pendingRequest,
+                  plans: billing.plans,
+                  currentPlanId: billing.currentPlanId,
+                  pendingPlanName,
+                }
+              : null
+          }
+        />
       ) : null}
 
       <NotificationPreferences initial={notificationPreferences} />

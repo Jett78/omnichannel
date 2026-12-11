@@ -30,6 +30,8 @@ export interface EffectiveEntitlements {
     currentPeriodEnd: Date | null;
     trialEndsAt: Date | null;
     cancelAtPeriodEnd: boolean;
+    pendingPlanId: string | null;
+    pendingInterval: string | null;
     statusChangedAt: Date;
     graceEndsAt: Date | null;
   } | null;
@@ -129,6 +131,8 @@ export async function getEffectiveEntitlements(
           currentPeriodEnd: subscription.currentPeriodEnd,
           trialEndsAt: subscription.trialEndsAt,
           cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+          pendingPlanId: subscription.pendingPlanId,
+          pendingInterval: subscription.pendingInterval,
           statusChangedAt: subscription.statusChangedAt,
           graceEndsAt: subscription.graceEndsAt,
         }

@@ -141,6 +141,7 @@ model User {
   assignedBy    ConversationAssignment[] @relation("AssignmentAssigner")
   notifications Notification[]
   oauthSessions OAuthConnectionSession[]
+  billingRequests BillingRequest[] @relation("BillingRequestRequester")
 }
 
 // Better Auth — session (database sessions, Prisma adapter)
@@ -210,6 +211,9 @@ model Organization {
   workspaces           Workspace[]
   subscriptions        Subscription[]
   entitlementOverrides EntitlementOverride[]
+  invoices             Invoice[]
+  payments             Payment[]
+  billingRequests      BillingRequest[]
 }
 
 model Workspace {
@@ -922,6 +926,9 @@ model Plan {
   prices        PlanPrice[]
   entitlements  PlanEntitlement[]
   subscriptions Subscription[]
+  pendingSubscriptions Subscription[] @relation("SubscriptionPendingPlan")
+  billingRequests      BillingRequest[]
+  invoiceTargets       Invoice[]        @relation("InvoiceTargetPlan")
 
   @@unique([code, version])
   @@index([status, sortOrder])
@@ -976,12 +983,23 @@ model Subscription {
   statusChangedAt    DateTime           @default(now())
   /** Phase D lifecycle: end of the PAST_DUE grace window, set on entering PAST_DUE. */
   graceEndsAt        DateTime?
+  /**
+   * Phase E scheduled downgrade: plan/interval to switch to at
+   * currentPeriodEnd, applied by the lifecycle sweep (which also
+   * generates the renewal invoice for the new period). Upgrades are
+   * never scheduled — they apply on payment of a proration invoice.
+   */
+  pendingPlanId      String?
+  pendingInterval    BillingInterval?
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 
   organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   plan         Plan                @relation(fields: [planId], references: [id], onDelete: Restrict)
+  pendingPlan  Plan?               @relation("SubscriptionPendingPlan", fields: [pendingPlanId], references: [id], onDelete: SetNull)
   addons       SubscriptionAddon[]
+  invoices     Invoice[]
+  payments     Payment[]
 
   @@index([organizationId, status])
   @@index([planId])
@@ -1026,4 +1044,151 @@ model EntitlementOverride {
 
   @@index([organizationId, key])
   @@index([workspaceId])
+}
+
+// ─── Billing (Phase E, manual-first) ──────────────────────────────────
+//
+// Manual billing only: the superadmin issues invoices and records
+// payments received offline (bank transfer / cash). No payment
+// gateway is integrated — Payment.method reserves KHALTI/ESEWA/STRIPE
+// so a future gateway webhook only has to create a Payment row and
+// call the same apply-payment path in services/billing.service.ts.
+// Money is whole NPR integers, matching PlanPrice.
+
+enum InvoiceStatus {
+  DRAFT
+  OPEN
+  PAID
+  VOID
+}
+
+enum PaymentMethod {
+  MANUAL_BANK
+  MANUAL_CASH
+  MANUAL_OTHER
+  KHALTI
+  ESEWA
+  STRIPE
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+enum BillingRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model Invoice {
+  id             String        @id @default(cuid())
+  /** Human-facing number, INV-<year>-<seq>, generated in billing.service. */
+  number         String        @unique
+  organizationId String
+  subscriptionId String?
+  status         InvoiceStatus @default(DRAFT)
+  /**
+   * What paying this invoice does: "manual" (nothing), "renewal"
+   * (extends subscriptionId), "upgrade" (switches to targetPlanId /
+   * targetInterval on full payment, proration credit as a negative
+   * line item).
+   */
+  kind           String        @default("manual")
+  targetPlanId   String?
+  targetInterval BillingInterval?
+  currency       String        @default("NPR")
+  /** Whole rupees; totals are always computed server-side. */
+  subtotal       Int
+  taxRatePercent Float         @default(0)
+  taxAmount      Int           @default(0)
+  total          Int
+  issuedAt       DateTime?
+  dueAt          DateTime?
+  paidAt         DateTime?
+  notes          String?
+  createdByAdminId String?
+  /** Dunning: last overdue-reminder email (throttles the sweep). */
+  lastReminderAt DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  subscription Subscription?     @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  targetPlan   Plan?             @relation("InvoiceTargetPlan", fields: [targetPlanId], references: [id], onDelete: SetNull)
+  lineItems    InvoiceLineItem[]
+  payments     Payment[]
+
+  @@index([organizationId, status])
+  @@index([status, dueAt])
+}
+
+model InvoiceLineItem {
+  id          String @id @default(cuid())
+  invoiceId   String
+  description String
+  quantity    Int    @default(1)
+  /** Whole rupees; may be negative (proration credit). */
+  unitAmount  Int
+  amount      Int
+  sortOrder   Int    @default(0)
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId, sortOrder])
+}
+
+model Payment {
+  id             String        @id @default(cuid())
+  organizationId String
+  invoiceId      String?
+  subscriptionId String?
+  /** Whole rupees. */
+  amount         Int
+  currency       String        @default("NPR")
+  method         PaymentMethod
+  status         PaymentStatus @default(SUCCEEDED)
+  /** Bank reference / gateway transaction id, when known. */
+  providerRef    String?
+  recordedByAdminId String?
+  paidAt         DateTime
+  notes          String?
+  metadata       Json?
+  createdAt      DateTime      @default(now())
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  invoice      Invoice?      @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@index([invoiceId])
+}
+
+/**
+ * Customer-initiated upgrade request (Settings → Plan & Usage).
+ * Approval generates an invoice; payment drives activation. There
+ * is no self-serve checkout until a gateway is integrated.
+ */
+model BillingRequest {
+  id               String               @id @default(cuid())
+  organizationId   String
+  requestedPlanId  String
+  billingInterval  BillingInterval      @default(YEAR)
+  status           BillingRequestStatus @default(PENDING)
+  note             String?
+  reviewNote       String?
+  requestedByUserId String
+  reviewedByAdminId String?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  organization  Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  requestedPlan Plan         @relation(fields: [requestedPlanId], references: [id], onDelete: Restrict)
+  requestedBy   User         @relation("BillingRequestRequester", fields: [requestedByUserId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, status])
+  @@index([status, createdAt])
 }

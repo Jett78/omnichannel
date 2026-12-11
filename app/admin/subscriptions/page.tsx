@@ -40,6 +40,8 @@ export default async function AdminSubscriptionsPage() {
                 enforcementMode: row.subscription.enforcementMode,
                 currentPeriodEndLabel: dateLabel(row.subscription.currentPeriodEnd),
                 trialEndsAtLabel: dateLabel(row.subscription.trialEndsAt),
+                pendingPlanId: row.subscription.pendingPlanId,
+                pendingInterval: row.subscription.pendingInterval,
                 addons: row.subscription.addons,
               }
             : null,
@@ -60,6 +62,10 @@ export default async function AdminSubscriptionsPage() {
             version: plan.version,
             name: plan.name,
             trialDays: plan.trialDays,
+            prices: plan.prices.map((price) => ({
+              interval: price.interval,
+              amount: price.amount,
+            })),
           }))}
       />
     </div>

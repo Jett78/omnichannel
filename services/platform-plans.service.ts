@@ -286,6 +286,8 @@ export const platformPlansService = {
               currentPeriodEnd: subscription.currentPeriodEnd,
               trialEndsAt: subscription.trialEndsAt,
               cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+              pendingPlanId: subscription.pendingPlanId,
+              pendingInterval: subscription.pendingInterval,
               addons: subscription.addons.map((a) => ({ key: a.key, quantity: a.quantity })),
             }
           : null,

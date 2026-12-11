@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { adminFetch, formatLimit } from "@/features/admin/plan-format";
+import { adminFetch, formatLimit, formatNpr } from "@/features/admin/plan-format";
 import {
   ENTITLEMENT_KEYS,
   ENTITLEMENT_REGISTRY,
@@ -25,6 +25,8 @@ export interface AdminSubscriptionRow {
     enforcementMode: string;
     currentPeriodEndLabel: string | null;
     trialEndsAtLabel: string | null;
+    pendingPlanId: string | null;
+    pendingInterval: string | null;
     addons: { key: string; quantity: number }[];
   } | null;
   overrides: {
@@ -43,6 +45,16 @@ export interface PublishedPlanOption {
   version: number;
   name: string;
   trialDays: number;
+  prices: { interval: string; amount: number }[];
+}
+
+interface PlanChangeQuote {
+  direction: "upgrade" | "downgrade" | "same";
+  currentPrice: number;
+  newPrice: number;
+  prorationCredit: number;
+  dueNow: number;
+  remainingDays: number;
 }
 
 const selectClass = "border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm";
@@ -75,6 +87,11 @@ export function SubscriptionsManager({
   const [overrideDrafts, setOverrideDrafts] = useState<
     Record<string, { key: string; value: string; reason: string; expiresAt: string }>
   >({});
+  const [changeDrafts, setChangeDrafts] = useState<
+    Record<string, { planId: string; billingInterval: string }>
+  >({});
+  const [quotes, setQuotes] = useState<Record<string, PlanChangeQuote>>({});
+  const [billingNotice, setBillingNotice] = useState<string | null>(null);
 
   async function run(action: string, fn: () => Promise<string | null>) {
     setError(null);
@@ -158,6 +175,9 @@ export function SubscriptionsManager({
       {lifecycleResult ? (
         <p className="rounded-lg border px-4 py-3 text-sm">{lifecycleResult}</p>
       ) : null}
+      {billingNotice ? (
+        <p className="rounded-lg border px-4 py-3 text-sm">{billingNotice}</p>
+      ) : null}
       {error ? (
         <p className="border-destructive/40 bg-destructive/5 text-destructive rounded-lg border px-4 py-3 text-sm">
           {error}
@@ -169,6 +189,7 @@ export function SubscriptionsManager({
         const sub = row.subscription;
         const draft = assignDraft(org.id);
         const addonDraft = addonDrafts[org.id] ?? { key: "members.max", quantity: "" };
+        const quote = quotes[org.id];
         const overrideDraft = overrideDrafts[org.id] ?? {
           key: "webhooks.enabled",
           value: "true",
@@ -381,6 +402,183 @@ export function SubscriptionsManager({
                       </p>
                     ) : null}
                   </div>
+                </div>
+              ) : null}
+
+              {sub ? (
+                <div className="rounded-lg border px-4 py-3">
+                  <p className="text-sm font-medium">Billing</p>
+                  <p className="text-muted-foreground mt-1 text-xs">
+                    Renewal invoice charges the current plan price. A plan change quotes
+                    proration first: upgrades invoice immediately (apply on payment),
+                    downgrades schedule at period end.
+                    {sub.pendingPlanId
+                      ? ` Scheduled change pending: ${
+                          publishedPlans.find((plan) => plan.id === sub.pendingPlanId)
+                            ?.name ?? "another plan"
+                        } (${sub.pendingInterval ?? sub.billingInterval}) at period end.`
+                      : ""}
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-end gap-3">
+                    <Button
+                      variant="outline"
+                      disabled={pending === `renewal-${org.id}`}
+                      onClick={async () => {
+                        const ok = await run(`renewal-${org.id}`, () =>
+                          adminFetch("/api/admin/billing/invoices/generate-renewal", "POST", {
+                            subscriptionId: sub.id,
+                          }),
+                        );
+                        if (ok) router.push("/admin/billing");
+                      }}
+                    >
+                      Generate renewal invoice
+                    </Button>
+                    <div className="min-w-48 flex-1">
+                      <Label htmlFor={`change-plan-${org.id}`}>Change to plan</Label>
+                      <select
+                        id={`change-plan-${org.id}`}
+                        className={selectClass}
+                        value={
+                          (changeDrafts[org.id] ?? { planId: publishedPlans[0]?.id ?? "" })
+                            .planId
+                        }
+                        onChange={(e) =>
+                          setChangeDrafts({
+                            ...changeDrafts,
+                            [org.id]: {
+                              billingInterval:
+                                changeDrafts[org.id]?.billingInterval ?? "YEAR",
+                              planId: e.target.value,
+                            },
+                          })
+                        }
+                      >
+                        {publishedPlans.map((plan) => (
+                          <option key={plan.id} value={plan.id}>
+                            {plan.name} (
+                            {formatNpr(
+                              plan.prices.find((price) => price.interval === "YEAR")
+                                ?.amount ?? 0,
+                            )}
+                            /yr)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="w-36">
+                      <Label htmlFor={`change-interval-${org.id}`}>Interval</Label>
+                      <select
+                        id={`change-interval-${org.id}`}
+                        className={selectClass}
+                        value={changeDrafts[org.id]?.billingInterval ?? "YEAR"}
+                        onChange={(e) =>
+                          setChangeDrafts({
+                            ...changeDrafts,
+                            [org.id]: {
+                              planId:
+                                changeDrafts[org.id]?.planId ??
+                                publishedPlans[0]?.id ??
+                                "",
+                              billingInterval: e.target.value,
+                            },
+                          })
+                        }
+                      >
+                        <option value="YEAR">Yearly</option>
+                        <option value="MONTH">Monthly</option>
+                      </select>
+                    </div>
+                    <Button
+                      variant="outline"
+                      disabled={pending === `quote-${org.id}`}
+                      onClick={async () => {
+                        const draft = changeDrafts[org.id] ?? {
+                          planId: publishedPlans[0]?.id ?? "",
+                          billingInterval: "YEAR",
+                        };
+                        setError(null);
+                        setPending(`quote-${org.id}`);
+                        const res = await fetch("/api/admin/billing/quote", {
+                          method: "POST",
+                          headers: { "content-type": "application/json" },
+                          body: JSON.stringify({
+                            subscriptionId: sub.id,
+                            planId: draft.planId,
+                            billingInterval: draft.billingInterval,
+                          }),
+                        });
+                        const json = (await res.json().catch(() => null)) as {
+                          quote?: PlanChangeQuote;
+                          error?: { message?: string };
+                        } | null;
+                        setPending(null);
+                        if (!res.ok || !json?.quote) {
+                          setError(json?.error?.message ?? "Quote failed");
+                          return;
+                        }
+                        setQuotes({ ...quotes, [org.id]: json.quote });
+                      }}
+                    >
+                      Quote plan change
+                    </Button>
+                    {sub.pendingPlanId ? (
+                      <Button
+                        variant="ghost"
+                        disabled={pending === `cancel-scheduled-${org.id}`}
+                        onClick={() =>
+                          run(`cancel-scheduled-${org.id}`, () =>
+                            adminFetch("/api/admin/billing/plan-change/cancel-scheduled", "POST", {
+                              subscriptionId: sub.id,
+                            }),
+                          )
+                        }
+                      >
+                        Cancel scheduled change
+                      </Button>
+                    ) : null}
+                  </div>
+                  {quote ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+                      <span>
+                        {quote.direction === "same"
+                          ? "Already on this plan and interval."
+                          : quote.direction === "downgrade"
+                            ? `Downgrade: ${formatNpr(quote.currentPrice)} → ${formatNpr(quote.newPrice)}. Nothing due now; applies at period end.`
+                            : `Upgrade: ${formatNpr(quote.newPrice)} − ${formatNpr(quote.prorationCredit)} proration credit (${quote.remainingDays} days left) = ${formatNpr(quote.dueNow)} due now.`}
+                      </span>
+                      {quote.direction !== "same" ? (
+                        <Button
+                          disabled={pending === `plan-change-${org.id}`}
+                          onClick={async () => {
+                            const draft = changeDrafts[org.id] ?? {
+                              planId: publishedPlans[0]?.id ?? "",
+                              billingInterval: "YEAR",
+                            };
+                            const ok = await run(`plan-change-${org.id}`, () =>
+                              adminFetch("/api/admin/billing/plan-change", "POST", {
+                                subscriptionId: sub.id,
+                                planId: draft.planId,
+                                billingInterval: draft.billingInterval,
+                              }),
+                            );
+                            if (ok) {
+                              setBillingNotice(
+                                quote.direction === "downgrade"
+                                  ? "Downgrade scheduled at period end."
+                                  : "Upgrade invoice created — see Billing.",
+                              );
+                              setQuotes({ ...quotes, [org.id]: undefined as never });
+                            }
+                          }}
+                        >
+                          {quote.direction === "downgrade"
+                            ? "Schedule downgrade"
+                            : "Create upgrade invoice"}
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 

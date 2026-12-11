@@ -11,6 +11,7 @@ import {
   ScrollText,
   ShieldCheck,
   Users,
+  Wallet,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -31,6 +32,7 @@ const NAV_ITEMS = [
   { href: "/admin/workspaces", label: "Workspaces", icon: Layers, phase: null },
   { href: "/admin/plans", label: "Plans", icon: CreditCard, phase: null },
   { href: "/admin/subscriptions", label: "Subscriptions", icon: Receipt, phase: null },
+  { href: "/admin/billing", label: "Billing", icon: Wallet, phase: null },
   { href: "/admin/usage", label: "Usage", icon: BarChart3, phase: null },
   { href: "/admin/audit", label: "Audit log", icon: ScrollText, phase: null },
 ] as const;
