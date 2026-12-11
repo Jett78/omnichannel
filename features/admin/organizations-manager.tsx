@@ -15,6 +15,8 @@ export interface AdminOrganizationRow {
   createdLabel: string;
   workspaceCount: number;
   memberCount: number;
+  /** Current plan label (Phase C), or null when unassigned. */
+  planLabel: string | null;
   workspaces: {
     id: string;
     name: string;
@@ -98,7 +100,7 @@ export function OrganizationsManager({
       <section className="bg-card rounded-2xl border p-4 sm:p-5" aria-label="Create organization">
         <h3 className="text-sm font-semibold">New organization</h3>
         <p className="text-muted-foreground mt-0.5 text-xs">
-          One organization per customer. Their plan will attach here in Phase C.
+          One organization per customer. Assign their plan on the Subscriptions page.
         </p>
         <form onSubmit={(e) => void createOrganization(e)} className="mt-4 flex flex-wrap gap-3">
           <div className="min-w-56 flex-1">
@@ -145,6 +147,13 @@ export function OrganizationsManager({
                 <Building2 className="text-muted-foreground size-4 shrink-0 translate-y-0.5" />
                 <h3 className="text-sm font-semibold">{organization.name}</h3>
                 <span className="text-muted-foreground font-mono text-xs">/{organization.slug}</span>
+                <a
+                  href="/admin/subscriptions"
+                  className="bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300 rounded-full px-2 py-0.5 text-xs font-medium"
+                  title="Manage subscription"
+                >
+                  {organization.planLabel ?? "No plan assigned"}
+                </a>
                 <span className="text-muted-foreground ml-auto text-xs tabular-nums">
                   {organization.workspaceCount} workspace
                   {organization.workspaceCount === 1 ? "" : "s"} · {organization.memberCount}{" "}

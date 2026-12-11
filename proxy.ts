@@ -16,7 +16,9 @@ import { getPlatformAdminFromHeaders } from "@/lib/platform-admin-check";
  * the page streams behind a 200 shell, so a layout/page guard alone
  * cannot produce a 404 status — and customers must not learn /admin
  * exists. Non-admins are rewritten to the not-found route before
- * streaming starts, giving a genuine 404 with the standard body.
+ * streaming starts. The rewrite carries an explicit 404 status
+ * (Phase C): without it, Vercel served the not-found body with a
+ * 200 status (soft-404) even though local builds returned 404.
  * The layout/page guards (lib/platform-admin.ts) stay as defense in
  * depth. Matcher is scoped so this DB check runs only for /admin.
  */
@@ -40,7 +42,7 @@ export async function proxy(request: NextRequest) {
   if (pathname === "/admin" || pathname.startsWith("/admin/")) {
     const admin = sessionCookie ? await getPlatformAdminFromHeaders(request.headers) : null;
     if (!admin) {
-      return NextResponse.rewrite(new URL("/_not-found", request.url));
+      return NextResponse.rewrite(new URL("/_not-found", request.url), { status: 404 });
     }
     return NextResponse.next();
   }

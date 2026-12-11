@@ -3,6 +3,7 @@ import { hashPassword } from "better-auth/crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 
 import { PrismaClient } from "../generated/prisma/client";
+import { INTERNAL_PLAN_ID, LAUNCH_PLANS } from "../lib/plans/launch-plans";
 
 /**
  * Seed. Creates the demo user THROUGH Better Auth's account model
@@ -83,7 +84,71 @@ async function main(): Promise<void> {
 
   console.log(`Seeded demo user ${user.email} in workspace ${workspace.slug}`);
 
+  await seedLaunchPlans(organization.id);
   await seedSuperAdmin();
+}
+
+/**
+ * Launch plans (Phase C) from lib/plans/launch-plans.ts — the same
+ * definition the migration inserts into existing databases, so a
+ * fresh install matches an upgraded one. Idempotent upserts keyed on
+ * the deterministic plan ids; existing plan rows are left untouched
+ * (a superadmin may have cloned/edited versions since).
+ */
+async function seedLaunchPlans(demoOrganizationId: string): Promise<void> {
+  for (const plan of LAUNCH_PLANS) {
+    const existing = await prisma.plan.findUnique({ where: { id: plan.id } });
+    if (existing) continue;
+    await prisma.plan.create({
+      data: {
+        id: plan.id,
+        code: plan.code,
+        version: plan.version,
+        name: plan.name,
+        description: plan.description,
+        status: "PUBLISHED",
+        trialDays: plan.trialDays,
+        isPublic: plan.isPublic,
+        sortOrder: plan.sortOrder,
+        prices: {
+          create: plan.prices.map((price) => ({
+            id: `${plan.id}_price_${price.interval.toLowerCase()}`,
+            currency: "NPR",
+            interval: price.interval,
+            amount: price.amount,
+            compareAtAmount: price.compareAtAmount,
+          })),
+        },
+        entitlements: {
+          create: Object.entries(plan.entitlements).map(([key, value]) => ({
+            id: `${plan.id}_${key.replace(/[^a-z0-9]+/gi, "_")}`,
+            key,
+            value: value as never,
+          })),
+        },
+      },
+    });
+  }
+
+  // Demo organization on the Internal plan (shadow), like the
+  // migration backfill does for pre-existing organizations.
+  const current = await prisma.subscription.findFirst({
+    where: { organizationId: demoOrganizationId, status: { not: "CANCELLED" } },
+  });
+  if (!current) {
+    await prisma.subscription.create({
+      data: {
+        id: `sub_internal_${demoOrganizationId}`,
+        organizationId: demoOrganizationId,
+        planId: INTERNAL_PLAN_ID,
+        status: "ACTIVE",
+        billingInterval: "YEAR",
+        enforcementMode: "SHADOW",
+        currentPeriodStart: new Date(),
+      },
+    });
+  }
+  console.log(`Seeded ${LAUNCH_PLANS.length} launch plans; demo organization on Internal (shadow)`);
 }
 
 /**

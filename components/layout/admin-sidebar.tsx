@@ -20,20 +20,18 @@ import { LogoutButton } from "@/components/layout/logout-button";
 import { cn } from "@/lib/utils";
 
 /**
- * Superadmin console navigation. Overview (Phase A) and provisioning
- * (Phase B: Organizations, Users, Workspaces, Audit log) are live;
- * Plans/Subscriptions (Phase C) and Usage (Phase D) stay disabled
- * with their phase, so the console shape is visible without linking
- * to routes that do not exist yet.
+ * Superadmin console navigation. Overview (Phase A), provisioning
+ * (Phase B) and plans/subscriptions/usage (Phase C, shadow mode)
+ * are live.
  */
 const NAV_ITEMS = [
   { href: "/admin", label: "Overview", icon: LayoutDashboard, phase: null },
   { href: "/admin/organizations", label: "Organizations", icon: Building2, phase: null },
   { href: "/admin/users", label: "Users", icon: Users, phase: null },
   { href: "/admin/workspaces", label: "Workspaces", icon: Layers, phase: null },
-  { href: "/admin/plans", label: "Plans", icon: CreditCard, phase: "C" },
-  { href: "/admin/subscriptions", label: "Subscriptions", icon: Receipt, phase: "C" },
-  { href: "/admin/usage", label: "Usage", icon: BarChart3, phase: "D" },
+  { href: "/admin/plans", label: "Plans", icon: CreditCard, phase: null },
+  { href: "/admin/subscriptions", label: "Subscriptions", icon: Receipt, phase: null },
+  { href: "/admin/usage", label: "Usage", icon: BarChart3, phase: null },
   { href: "/admin/audit", label: "Audit log", icon: ScrollText, phase: null },
 ] as const;
 

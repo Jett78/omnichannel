@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { DeleteWorkspace } from "@/features/settings/delete-workspace";
 import { NotificationPreferences } from "@/features/settings/notification-preferences";
+import { PlanUsage } from "@/features/settings/plan-usage";
 import { StoreConnectionCard } from "@/features/settings/store-connection";
 import { OutgoingWebhooks } from "@/features/settings/outgoing-webhooks";
 import { WorkspaceSettings } from "@/features/settings/workspace-settings";
@@ -13,6 +14,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { notificationService } from "@/services/notification.service";
 import { outgoingWebhookService } from "@/services/outgoing-webhook.service";
+import { platformPlansService } from "@/services/platform-plans.service";
 import { storeConnectionService } from "@/services/store.service";
 import { workspaceService } from "@/services/workspace.service";
 
@@ -46,6 +48,14 @@ export default async function SettingsPage() {
 
   const notificationPreferences = await notificationService.getPreferences(user.id);
 
+  // Plan & usage (Phase C shadow display) — OWNER/ADMIN only;
+  // billing info is not for agents.
+  const planUsage = canManage
+    ? await platformPlansService
+        .organizationEntitlements(active.organizationId, active.id)
+        .catch(() => null)
+    : null;
+
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
@@ -72,6 +82,10 @@ export default async function SettingsPage() {
         initialConnection={storeConnection}
         canManage={canManage}
       />
+
+      {planUsage ? (
+        <PlanUsage effective={planUsage.effective} usage={planUsage.usage} />
+      ) : null}
 
       <NotificationPreferences initial={notificationPreferences} />
 

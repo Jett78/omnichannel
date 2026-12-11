@@ -207,7 +207,9 @@ model Organization {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  workspaces Workspace[]
+  workspaces           Workspace[]
+  subscriptions        Subscription[]
+  entitlementOverrides EntitlementOverride[]
 }
 
 model Workspace {
@@ -243,6 +245,7 @@ model Workspace {
   assignments   ConversationAssignment[]
   notifications Notification[]
   oauthSessions OAuthConnectionSession[]
+  entitlementOverrides EntitlementOverride[]
 
   @@index([organizationId])
 }
@@ -854,4 +857,158 @@ model AiUsageLog {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, createdAt])
+}
+
+// ─── Plans & subscriptions (Phase C, shadow mode) ─────────────────────
+//
+// A subscription belongs to the Organization; workspaces under it pool
+// seats/channels. Published plans are immutable — editing one means
+// cloning to a new version, so existing customers keep the terms they
+// signed up for until they are moved. Entitlement keys are fixed in
+// code (lib/entitlements.ts registry); values live here so the
+// superadmin can shape plans without a deploy. Phase C only computes
+// and displays usage vs limits — enforcement is Phase D.
+
+enum PlanStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum BillingInterval {
+  MONTH
+  YEAR
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  READ_ONLY
+  SUSPENDED
+  CANCELLED
+}
+
+enum EnforcementMode {
+  SHADOW
+  SOFT
+  HARD
+}
+
+model Plan {
+  id          String     @id @default(cuid())
+  code        String
+  version     Int
+  name        String
+  description String?
+  status      PlanStatus @default(DRAFT)
+  trialDays   Int        @default(0)
+  isPublic    Boolean    @default(true)
+  sortOrder   Int        @default(0)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  prices        PlanPrice[]
+  entitlements  PlanEntitlement[]
+  subscriptions Subscription[]
+
+  @@unique([code, version])
+  @@index([status, sortOrder])
+}
+
+model PlanPrice {
+  id              String          @id @default(cuid())
+  planId          String
+  currency        String          @default("NPR")
+  interval        BillingInterval
+  /** Whole rupees. */
+  amount          Int
+  compareAtAmount Int?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, currency, interval])
+}
+
+model PlanEntitlement {
+  id     String @id @default(cuid())
+  planId String
+  key    String
+  /** number = limit, null = unlimited, boolean = feature flag. */
+  value  Json
+
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, key])
+}
+
+/**
+ * One row per subscription period/plan assignment. Plan changes
+ * cancel the previous row and create a new one (history preserved);
+ * the service layer guarantees at most one non-CANCELLED ("current")
+ * subscription per organization.
+ */
+model Subscription {
+  id                 String             @id @default(cuid())
+  organizationId     String
+  planId             String
+  status             SubscriptionStatus @default(ACTIVE)
+  billingInterval    BillingInterval    @default(YEAR)
+  enforcementMode    EnforcementMode    @default(SHADOW)
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  trialEndsAt        DateTime?
+  cancelAtPeriodEnd  Boolean            @default(false)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  plan         Plan                @relation(fields: [planId], references: [id], onDelete: Restrict)
+  addons       SubscriptionAddon[]
+
+  @@index([organizationId, status])
+  @@index([planId])
+}
+
+/** Purchased extras (seats/channels/AI packs) added on top of plan limits. */
+model SubscriptionAddon {
+  id             String @id @default(cuid())
+  subscriptionId String
+  /** Entitlement quantity key, e.g. "members.max". */
+  key            String
+  quantity       Int
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@unique([subscriptionId, key])
+}
+
+/**
+ * Superadmin-granted exception to plan entitlements (temporary feature
+ * unlock, negotiated limit, goodwill extension). Replaces the plan
+ * value outright while active; workspace-scoped overrides beat
+ * organization-scoped ones. Reason is required — every override must
+ * be explainable later.
+ */
+model EntitlementOverride {
+  id               String    @id @default(cuid())
+  organizationId   String
+  workspaceId      String?
+  key              String
+  value            Json
+  reason           String
+  startsAt         DateTime  @default(now())
+  expiresAt        DateTime?
+  createdByAdminId String?
+  createdAt        DateTime  @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  workspace    Workspace?   @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, key])
+  @@index([workspaceId])
 }

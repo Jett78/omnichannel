@@ -1,0 +1,482 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useState, type FormEvent } from "react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { adminFetch, formatLimit } from "@/features/admin/plan-format";
+import {
+  ENTITLEMENT_KEYS,
+  ENTITLEMENT_REGISTRY,
+  QUANTITY_KEYS,
+} from "@/lib/entitlements-registry";
+
+export interface AdminSubscriptionRow {
+  organization: { id: string; name: string; slug: string };
+  subscription: {
+    id: string;
+    plan: { id: string; code: string; version: number; name: string };
+    status: string;
+    billingInterval: string;
+    enforcementMode: string;
+    currentPeriodEndLabel: string | null;
+    trialEndsAtLabel: string | null;
+    addons: { key: string; quantity: number }[];
+  } | null;
+  overrides: {
+    id: string;
+    workspaceId: string | null;
+    key: string;
+    value: number | boolean | null;
+    reason: string;
+    expiresAtLabel: string | null;
+  }[];
+}
+
+export interface PublishedPlanOption {
+  id: string;
+  code: string;
+  version: number;
+  name: string;
+  trialDays: number;
+}
+
+const selectClass = "border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm";
+const STATUSES = ["TRIALING", "ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "CANCELLED"];
+
+/**
+ * Subscriptions (Phase C, shadow): assign/change plans per
+ * organization, adjust status/enforcement mode, add-ons and
+ * overrides. Enforcement modes are recorded now; blocking behavior
+ * starts in Phase D — nothing here restricts a customer yet.
+ */
+export function SubscriptionsManager({
+  rows,
+  publishedPlans,
+}: {
+  rows: AdminSubscriptionRow[];
+  publishedPlans: PublishedPlanOption[];
+}) {
+  const router = useRouter();
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const [assignDrafts, setAssignDrafts] = useState<
+    Record<string, { planId: string; billingInterval: string; startTrial: boolean }>
+  >({});
+  const [addonDrafts, setAddonDrafts] = useState<Record<string, { key: string; quantity: string }>>(
+    {},
+  );
+  const [overrideDrafts, setOverrideDrafts] = useState<
+    Record<string, { key: string; value: string; reason: string; expiresAt: string }>
+  >({});
+
+  async function run(action: string, fn: () => Promise<string | null>) {
+    setError(null);
+    setPending(action);
+    const failure = await fn();
+    setPending(null);
+    if (failure) {
+      setError(failure);
+      return false;
+    }
+    router.refresh();
+    return true;
+  }
+
+  function assignDraft(orgId: string) {
+    return (
+      assignDrafts[orgId] ?? {
+        planId: publishedPlans[0]?.id ?? "",
+        billingInterval: "YEAR",
+        startTrial: false,
+      }
+    );
+  }
+
+  async function assign(event: FormEvent<HTMLFormElement>, orgId: string) {
+    event.preventDefault();
+    const draft = assignDraft(orgId);
+    await run(`assign-${orgId}`, () =>
+      adminFetch("/api/admin/subscriptions", "POST", {
+        organizationId: orgId,
+        planId: draft.planId,
+        billingInterval: draft.billingInterval,
+        startTrial: draft.startTrial,
+      }),
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      {error ? (
+        <p className="border-destructive/40 bg-destructive/5 text-destructive rounded-lg border px-4 py-3 text-sm">
+          {error}
+        </p>
+      ) : null}
+
+      {rows.map((row) => {
+        const org = row.organization;
+        const sub = row.subscription;
+        const draft = assignDraft(org.id);
+        const addonDraft = addonDrafts[org.id] ?? { key: "members.max", quantity: "" };
+        const overrideDraft = overrideDrafts[org.id] ?? {
+          key: "webhooks.enabled",
+          value: "true",
+          reason: "",
+          expiresAt: "",
+        };
+        return (
+          <Card key={org.id}>
+            <CardHeader>
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle>{org.name}</CardTitle>
+                {sub ? (
+                  <>
+                    <Badge variant="info">
+                      {sub.plan.name} ({sub.plan.code} v{sub.plan.version})
+                    </Badge>
+                    <Badge variant={sub.status === "ACTIVE" ? "success" : "warning"}>
+                      {sub.status}
+                    </Badge>
+                    <Badge variant="outline">{sub.billingInterval}</Badge>
+                    <Badge variant="muted">{sub.enforcementMode}</Badge>
+                  </>
+                ) : (
+                  <Badge variant="warning">No plan assigned</Badge>
+                )}
+              </div>
+              <CardDescription>
+                {sub
+                  ? [
+                      sub.trialEndsAtLabel ? `Trial ends ${sub.trialEndsAtLabel}` : null,
+                      sub.currentPeriodEndLabel
+                        ? `Period ends ${sub.currentPeriodEndLabel}`
+                        : null,
+                      "Enforcement starts in Phase D — shadow mode blocks nothing.",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : "Assign a published plan to start shadow tracking for this customer."}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-5">
+              <form
+                onSubmit={(e) => assign(e, org.id)}
+                className="flex flex-wrap items-end gap-3"
+              >
+                <div className="min-w-56 flex-1">
+                  <Label htmlFor={`assign-plan-${org.id}`}>{sub ? "Change plan" : "Plan"}</Label>
+                  <select
+                    id={`assign-plan-${org.id}`}
+                    className={selectClass}
+                    value={draft.planId}
+                    onChange={(e) =>
+                      setAssignDrafts({
+                        ...assignDrafts,
+                        [org.id]: { ...draft, planId: e.target.value },
+                      })
+                    }
+                    required
+                  >
+                    {publishedPlans.map((plan) => (
+                      <option key={plan.id} value={plan.id}>
+                        {plan.name} ({plan.code} v{plan.version}
+                        {plan.trialDays > 0 ? `, ${plan.trialDays}-day trial` : ""})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="w-36">
+                  <Label htmlFor={`assign-interval-${org.id}`}>Interval</Label>
+                  <select
+                    id={`assign-interval-${org.id}`}
+                    className={selectClass}
+                    value={draft.billingInterval}
+                    onChange={(e) =>
+                      setAssignDrafts({
+                        ...assignDrafts,
+                        [org.id]: { ...draft, billingInterval: e.target.value },
+                      })
+                    }
+                  >
+                    <option value="YEAR">Yearly</option>
+                    <option value="MONTH">Monthly</option>
+                  </select>
+                </div>
+                <label className="flex h-9 items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={draft.startTrial}
+                    onChange={(e) =>
+                      setAssignDrafts({
+                        ...assignDrafts,
+                        [org.id]: { ...draft, startTrial: e.target.checked },
+                      })
+                    }
+                  />
+                  Start trial
+                </label>
+                <Button type="submit" disabled={pending === `assign-${org.id}`}>
+                  {sub ? "Change plan" : "Assign plan"}
+                </Button>
+              </form>
+
+              {sub ? (
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="w-44">
+                    <Label htmlFor={`status-${org.id}`}>Status</Label>
+                    <select
+                      id={`status-${org.id}`}
+                      className={selectClass}
+                      value={sub.status}
+                      disabled={pending === `status-${org.id}`}
+                      onChange={(e) =>
+                        run(`status-${org.id}`, () =>
+                          adminFetch(`/api/admin/subscriptions/${sub.id}`, "PATCH", {
+                            status: e.target.value,
+                          }),
+                        )
+                      }
+                    >
+                      {STATUSES.map((status) => (
+                        <option key={status} value={status}>
+                          {status}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="w-44">
+                    <Label htmlFor={`mode-${org.id}`}>Enforcement mode</Label>
+                    <select
+                      id={`mode-${org.id}`}
+                      className={selectClass}
+                      value={sub.enforcementMode}
+                      disabled={pending === `mode-${org.id}`}
+                      onChange={(e) =>
+                        run(`mode-${org.id}`, () =>
+                          adminFetch(`/api/admin/subscriptions/${sub.id}`, "PATCH", {
+                            enforcementMode: e.target.value,
+                          }),
+                        )
+                      }
+                    >
+                      <option value="SHADOW">SHADOW (report only)</option>
+                      <option value="SOFT">SOFT (Phase D)</option>
+                      <option value="HARD">HARD (Phase D)</option>
+                    </select>
+                  </div>
+                  <div className="min-w-56 flex-1">
+                    <Label htmlFor={`addon-key-${org.id}`}>Add-on (extra quantity)</Label>
+                    <div className="flex gap-2">
+                      <select
+                        id={`addon-key-${org.id}`}
+                        className={selectClass}
+                        value={addonDraft.key}
+                        onChange={(e) =>
+                          setAddonDrafts({
+                            ...addonDrafts,
+                            [org.id]: { ...addonDraft, key: e.target.value },
+                          })
+                        }
+                      >
+                        {QUANTITY_KEYS.map((key) => (
+                          <option key={key} value={key}>
+                            {ENTITLEMENT_REGISTRY[key].label}
+                          </option>
+                        ))}
+                      </select>
+                      <Input
+                        className="mt-1.5 w-24"
+                        type="number"
+                        min={0}
+                        placeholder="Qty"
+                        value={addonDraft.quantity}
+                        onChange={(e) =>
+                          setAddonDrafts({
+                            ...addonDrafts,
+                            [org.id]: { ...addonDraft, quantity: e.target.value },
+                          })
+                        }
+                      />
+                      <Button
+                        variant="outline"
+                        className="mt-1.5"
+                        disabled={pending === `addon-${org.id}`}
+                        onClick={() =>
+                          run(`addon-${org.id}`, () =>
+                            adminFetch(`/api/admin/subscriptions/${sub.id}/addons`, "POST", {
+                              key: addonDraft.key,
+                              quantity: Number(addonDraft.quantity) || 0,
+                            }),
+                          )
+                        }
+                      >
+                        Set
+                      </Button>
+                    </div>
+                    {sub.addons.length > 0 ? (
+                      <p className="text-muted-foreground mt-1.5 text-xs">
+                        Current:{" "}
+                        {sub.addons
+                          .map(
+                            (a) =>
+                              `+${a.quantity} ${ENTITLEMENT_REGISTRY[a.key as keyof typeof ENTITLEMENT_REGISTRY]?.label ?? a.key}`,
+                          )
+                          .join(", ")}{" "}
+                        (set quantity 0 to clear)
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              <div>
+                <p className="text-sm font-medium">Entitlement overrides</p>
+                {row.overrides.length === 0 ? (
+                  <p className="text-muted-foreground mt-1 text-sm">None.</p>
+                ) : (
+                  <ul className="mt-2 flex flex-col gap-1.5 text-sm">
+                    {row.overrides.map((override) => (
+                      <li key={override.id} className="flex flex-wrap items-center gap-2">
+                        <Badge variant="outline">{override.key}</Badge>
+                        <span className="font-medium">
+                          {formatLimit(
+                            override.key as Parameters<typeof formatLimit>[0],
+                            override.value,
+                          )}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {override.reason}
+                          {override.expiresAtLabel ? ` · expires ${override.expiresAtLabel}` : ""}
+                          {override.workspaceId ? " · workspace-scoped" : ""}
+                        </span>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={pending === `override-del-${override.id}`}
+                          onClick={() =>
+                            run(`override-del-${override.id}`, () =>
+                              adminFetch(`/api/admin/overrides/${override.id}`, "DELETE"),
+                            )
+                          }
+                        >
+                          Remove
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <form
+                  className="mt-3 flex flex-wrap items-end gap-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const raw = overrideDraft.value.trim();
+                    const value =
+                      raw === "true"
+                        ? true
+                        : raw === "false"
+                          ? false
+                          : raw === "null" || raw === ""
+                            ? null
+                            : Number(raw);
+                    run(`override-${org.id}`, () =>
+                      adminFetch("/api/admin/overrides", "POST", {
+                        organizationId: org.id,
+                        key: overrideDraft.key,
+                        value,
+                        reason: overrideDraft.reason,
+                        expiresAt: overrideDraft.expiresAt
+                          ? new Date(overrideDraft.expiresAt).toISOString()
+                          : null,
+                      }),
+                    );
+                  }}
+                >
+                  <div className="min-w-48 flex-1">
+                    <Label htmlFor={`override-key-${org.id}`}>Key</Label>
+                    <select
+                      id={`override-key-${org.id}`}
+                      className={selectClass}
+                      value={overrideDraft.key}
+                      onChange={(e) =>
+                        setOverrideDrafts({
+                          ...overrideDrafts,
+                          [org.id]: { ...overrideDraft, key: e.target.value },
+                        })
+                      }
+                    >
+                      {ENTITLEMENT_KEYS.map((key) => (
+                        <option key={key} value={key}>
+                          {ENTITLEMENT_REGISTRY[key].label} ({key})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="w-36">
+                    <Label htmlFor={`override-value-${org.id}`}>Value</Label>
+                    <Input
+                      id={`override-value-${org.id}`}
+                      className="mt-1.5"
+                      placeholder="true / 10 / null"
+                      value={overrideDraft.value}
+                      onChange={(e) =>
+                        setOverrideDrafts({
+                          ...overrideDrafts,
+                          [org.id]: { ...overrideDraft, value: e.target.value },
+                        })
+                      }
+                      required
+                    />
+                  </div>
+                  <div className="min-w-48 flex-1">
+                    <Label htmlFor={`override-reason-${org.id}`}>Reason</Label>
+                    <Input
+                      id={`override-reason-${org.id}`}
+                      className="mt-1.5"
+                      placeholder="Why is this granted?"
+                      value={overrideDraft.reason}
+                      onChange={(e) =>
+                        setOverrideDrafts({
+                          ...overrideDrafts,
+                          [org.id]: { ...overrideDraft, reason: e.target.value },
+                        })
+                      }
+                      required
+                      minLength={3}
+                    />
+                  </div>
+                  <div className="w-44">
+                    <Label htmlFor={`override-expires-${org.id}`}>Expires (optional)</Label>
+                    <Input
+                      id={`override-expires-${org.id}`}
+                      className="mt-1.5"
+                      type="date"
+                      value={overrideDraft.expiresAt}
+                      onChange={(e) =>
+                        setOverrideDrafts({
+                          ...overrideDrafts,
+                          [org.id]: { ...overrideDraft, expiresAt: e.target.value },
+                        })
+                      }
+                    />
+                  </div>
+                  <Button
+                    type="submit"
+                    variant="outline"
+                    disabled={pending === `override-${org.id}`}
+                  >
+                    Grant override
+                  </Button>
+                </form>
+              </div>
+            </CardContent>
+          </Card>
+        );
+      })}
+    </div>
+  );
+}
