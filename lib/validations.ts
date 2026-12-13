@@ -445,6 +445,13 @@ export const deleteOrganizationSchema = z.object({
 export type DeleteOrganizationInput = z.infer<typeof deleteOrganizationSchema>;
 
 /**
+ * Organization permanent delete (purge of a soft-deleted org): same
+ * password-only confirmation as soft delete — no org-name typing.
+ */
+export const purgeOrganizationSchema = deleteOrganizationSchema;
+export type PurgeOrganizationInput = z.infer<typeof purgeOrganizationSchema>;
+
+/**
  * Admin workspace edit: name, slug (same rules as create — lowercase
  * letters, numbers, hyphens) and/or owner. At least one field; the
  * service validates slug uniqueness and owner existence.

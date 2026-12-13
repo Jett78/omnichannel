@@ -57,6 +57,8 @@ export default async function AdminOrganizationsPage() {
           planName: organization.planName,
           planStatus: organization.planStatus,
           workspaceCount: organization.workspaceCount,
+          channelCount: organization.channelCount,
+          conversationCount: organization.conversationCount,
           deletedLabel: organization.deletedAt
             ? organization.deletedAt.toLocaleDateString("en-GB", {
                 day: "numeric",

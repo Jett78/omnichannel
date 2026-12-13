@@ -67,6 +67,8 @@ export interface AdminDeletedOrganizationRow {
   planName: string | null;
   planStatus: string | null;
   workspaceCount: number;
+  channelCount: number;
+  conversationCount: number;
   deletedLabel: string;
   deletedByEmail: string | null;
 }
@@ -103,11 +105,13 @@ function DeletedOrganizationsList({
   restorePending,
   restoreError,
   onRestore,
+  onPurge,
 }: {
   organizations: AdminDeletedOrganizationRow[];
   restorePending: string | null;
   restoreError: string | null;
   onRestore: (organizationId: string) => void;
+  onPurge: (organization: AdminDeletedOrganizationRow) => void;
 }) {
   return (
     <section aria-label="Deleted organizations" className="flex flex-col gap-2.5">
@@ -148,6 +152,16 @@ function DeletedOrganizationsList({
             >
               <RotateCcw className="size-4" />
               {restorePending === organization.id ? "Restoring…" : "Restore"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="text-destructive hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-500/10 dark:hover:text-red-300"
+              onClick={() => onPurge(organization)}
+            >
+              <Trash2 className="size-4" />
+              Delete permanently
             </Button>
           </li>
         ))}
@@ -197,6 +211,11 @@ export function OrganizationsManager({
   const [deletePending, setDeletePending] = useState(false);
   const [restorePending, setRestorePending] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<AdminDeletedOrganizationRow | null>(null);
+  const [purgePassword, setPurgePassword] = useState("");
+  const [showPurgePassword, setShowPurgePassword] = useState(false);
+  const [purgeError, setPurgeError] = useState<string | null>(null);
+  const [purgePending, setPurgePending] = useState(false);
   // Search + status/plan filters over the loaded list (admin scale).
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -362,6 +381,28 @@ export function OrganizationsManager({
       setRestoreError(error);
       return;
     }
+    router.refresh();
+  }
+
+  async function purgeOrganization() {
+    if (!purgeTarget || !purgePassword) return;
+    setPurgeError(null);
+    setPurgePending(true);
+    const error = await postJson(
+      `/api/admin/organizations/${purgeTarget.id}/purge`,
+      { password: purgePassword },
+    );
+    setPurgePending(false);
+    if (error) {
+      // Wrong password (or throttled): keep the dialog open, clear the
+      // field, nothing was deleted.
+      setPurgeError(error);
+      setPurgePassword("");
+      return;
+    }
+    setPurgeTarget(null);
+    setPurgePassword("");
+    setShowPurgePassword(false);
     router.refresh();
   }
 
@@ -568,6 +609,7 @@ export function OrganizationsManager({
             restorePending={restorePending}
             restoreError={restoreError}
             onRestore={(organizationId) => void restoreOrganization(organizationId)}
+            onPurge={(organization) => setPurgeTarget(organization)}
           />
         )
       ) : organizations.length === 0 ? (
@@ -812,6 +854,7 @@ export function OrganizationsManager({
           restorePending={restorePending}
           restoreError={restoreError}
           onRestore={(organizationId) => void restoreOrganization(organizationId)}
+          onPurge={(organization) => setPurgeTarget(organization)}
         />
       ) : null}
 
@@ -883,6 +926,80 @@ export function OrganizationsManager({
               >
                 <Trash2 className="size-4" />
                 {deletePending ? "Deleting…" : "Delete organization"}
+              </Button>
+            </AlertDialogFooter>
+          </form>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={purgeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !purgePending) {
+            setPurgeTarget(null);
+            setPurgePassword("");
+            setPurgeError(null);
+            setShowPurgePassword(false);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Permanently delete {purgeTarget?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This cannot be undone. The organization, its {purgeTarget?.workspaceCount}{" "}
+              workspace{purgeTarget?.workspaceCount === 1 ? "" : "s"},{" "}
+              {purgeTarget?.channelCount} channel
+              {purgeTarget?.channelCount === 1 ? "" : "s"},{" "}
+              {purgeTarget?.conversationCount} conversation
+              {purgeTarget?.conversationCount === 1 ? "" : "s"} and messages, subscriptions,
+              invoices and payments are permanently removed from this platform. User accounts
+              remain — only their membership in these workspaces goes.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void purgeOrganization();
+            }}
+            className="flex flex-col gap-3"
+          >
+            <div>
+              <Label htmlFor="purge-org-password">Your password</Label>
+              <div className="relative mt-1.5">
+                <Input
+                  id="purge-org-password"
+                  type={showPurgePassword ? "text" : "password"}
+                  value={purgePassword}
+                  onChange={(e) => setPurgePassword(e.target.value)}
+                  placeholder="Enter your account password to confirm"
+                  autoComplete="current-password"
+                  className="pr-10"
+                />
+                <button
+                  type="button"
+                  aria-label={showPurgePassword ? "Hide password" : "Show password"}
+                  className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2.5 -translate-y-1/2"
+                  onClick={() => setShowPurgePassword((prev) => !prev)}
+                >
+                  {showPurgePassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </button>
+              </div>
+            </div>
+            {purgeError ? (
+              <p className="text-destructive text-sm" role="alert">
+                {purgeError}
+              </p>
+            ) : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={purgePending}>Cancel</AlertDialogCancel>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={!purgePassword || purgePending}
+              >
+                <Trash2 className="size-4" />
+                {purgePending ? "Deleting permanently…" : "Delete permanently"}
               </Button>
             </AlertDialogFooter>
           </form>

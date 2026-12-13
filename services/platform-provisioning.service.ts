@@ -13,6 +13,7 @@ import {
   createOrganizationWorkspaceSchema,
   deleteOrganizationSchema,
   onboardCustomerSchema,
+  purgeOrganizationSchema,
   suspendWorkspaceSchema,
   type AdminUpdateWorkspaceInput,
   type CreateAdminUserInput,
@@ -20,6 +21,7 @@ import {
   type CreateOrganizationWorkspaceInput,
   type DeleteOrganizationInput,
   type OnboardCustomerInput,
+  type PurgeOrganizationInput,
   type SuspendWorkspaceInput,
 } from "@/lib/validations";
 import { slugify, uniqueOrganizationSlug, workspaceService } from "@/services/workspace.service";
@@ -43,8 +45,9 @@ import { slugify, uniqueOrganizationSlug, workspaceService } from "@/services/wo
 const SET_PASSWORD_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
- * Wrong-password throttle for organization deletion. The delete route
- * verifies the password through Better Auth's server API, which
+ * Wrong-password throttle for organization deletion (soft delete and
+ * permanent purge share the bucket). The routes
+ * verify the password through Better Auth's server API, which
  * bypasses Better Auth's HTTP rate limiter, so attempts are capped
  * here: 5 failures per admin per 15 minutes. In-memory (per instance)
  * — a speed bump against brute force with a stolen session, not a
@@ -74,6 +77,40 @@ function recordDeletePasswordFailure(adminId: string): void {
   const recent = deletePasswordFailures.get(adminId) ?? [];
   recent.push(Date.now());
   deletePasswordFailures.set(adminId, recent);
+}
+
+/**
+ * Verify the acting admin's OWN account password for a destructive
+ * organization action (soft delete / permanent purge), through Better
+ * Auth's server API against their session — never a hand-rolled hash
+ * compare. Shared throttle bucket: failures on either action count
+ * toward the same 5-per-15-minutes cap. Wrong password throws 403
+ * INVALID_PASSWORD with the caller's "nothing happened" message.
+ */
+async function verifyAdminPasswordForDelete(
+  admin: PlatformAdmin,
+  password: string,
+  requestHeaders: Headers,
+  failureMessage: string,
+): Promise<void> {
+  assertDeletePasswordAttemptsAllowed(admin.id);
+  let passwordOk = false;
+  try {
+    const result = await auth.api.verifyPassword({
+      body: { password },
+      headers: requestHeaders,
+    });
+    passwordOk = result.status === true;
+  } catch {
+    // Better Auth throws INVALID_PASSWORD (also when the account has
+    // no credential password at all) — same outward answer either way.
+    passwordOk = false;
+  }
+  if (!passwordOk) {
+    recordDeletePasswordFailure(admin.id);
+    throw new AppError(failureMessage, "INVALID_PASSWORD", 403);
+  }
+  deletePasswordFailures.delete(admin.id);
 }
 
 export const platformProvisioningService = {
@@ -179,6 +216,11 @@ export const platformProvisioningService = {
         deletedAt: true,
         deletedByEmail: true,
         _count: { select: { workspaces: true } },
+        // Channel/conversation totals so the permanent-delete dialog
+        // can state exactly what will be removed.
+        workspaces: {
+          select: { _count: { select: { channels: true, conversations: true } } },
+        },
         // Current subscription (newest non-CANCELLED) so the Deleted
         // filter view can apply the plan filter like the main list.
         subscriptions: {
@@ -197,6 +239,14 @@ export const platformProvisioningService = {
       deletedAt: organization.deletedAt,
       deletedByEmail: organization.deletedByEmail,
       workspaceCount: organization._count.workspaces,
+      channelCount: organization.workspaces.reduce(
+        (total, workspace) => total + workspace._count.channels,
+        0,
+      ),
+      conversationCount: organization.workspaces.reduce(
+        (total, workspace) => total + workspace._count.conversations,
+        0,
+      ),
       planName: organization.subscriptions[0]?.plan.name ?? null,
       planStatus: organization.subscriptions[0]?.status ?? null,
     }));
@@ -235,28 +285,12 @@ export const platformProvisioningService = {
       );
     }
 
-    assertDeletePasswordAttemptsAllowed(admin.id);
-    let passwordOk = false;
-    try {
-      const result = await auth.api.verifyPassword({
-        body: { password: input.password },
-        headers: requestHeaders,
-      });
-      passwordOk = result.status === true;
-    } catch {
-      // Better Auth throws INVALID_PASSWORD (also when the account has
-      // no credential password at all) — same outward answer either way.
-      passwordOk = false;
-    }
-    if (!passwordOk) {
-      recordDeletePasswordFailure(admin.id);
-      throw new AppError(
-        "Incorrect password — the organization was not deleted.",
-        "INVALID_PASSWORD",
-        403,
-      );
-    }
-    deletePasswordFailures.delete(admin.id);
+    await verifyAdminPasswordForDelete(
+      admin,
+      input.password,
+      requestHeaders,
+      "Incorrect password — the organization was not deleted.",
+    );
 
     const deleted = await prisma.organization.update({
       where: { id: organization.id },
@@ -300,6 +334,98 @@ export const platformProvisioningService = {
       metadata: { name: organization.name, slug: organization.slug },
     });
     return restored;
+  },
+
+  /**
+   * Permanently delete a SOFT-DELETED organization and everything
+   * under it (password-confirmed, irreversible). Alive organization
+   * → 409 (soft-delete first, so purge is always a deliberate second
+   * step); unknown id → 404; wrong password deletes nothing.
+   *
+   * FK-safe order in one transaction, every delete scoped to this
+   * organization, deletedAt re-checked inside the transaction:
+   * Payment → Invoice (line items cascade) → Subscription (add-ons
+   * cascade) → Workspace (members, channels, conversations,
+   * messages, teams, KB, automation, webhooks all cascade from
+   * Workspace) → Organization (entitlement overrides and billing
+   * requests cascade). User accounts remain — only their memberships
+   * in these workspaces go. The PlatformAuditLog row survives: it
+   * has no organization FK.
+   *
+   * Purging DB rows does not unsubscribe provider webhooks (e.g.
+   * Meta) — the org's channels already stopped processing at soft
+   * delete, and any later provider event for a missing channel is
+   * ignored by the webhook pipeline.
+   */
+  async purgeOrganization(
+    admin: PlatformAdmin,
+    organizationId: string,
+    rawInput: PurgeOrganizationInput,
+    requestHeaders: Headers,
+  ) {
+    const input = purgeOrganizationSchema.parse(rawInput);
+    const organization = await prisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { id: true, name: true, slug: true, deletedAt: true },
+    });
+    if (!organization) throw AppError.notFound("Organization not found");
+    if (!organization.deletedAt) {
+      throw new AppError(
+        `Organization "${organization.name}" is not deleted — soft-delete it first, then delete it permanently.`,
+        "ORGANIZATION_NOT_SOFT_DELETED",
+        409,
+      );
+    }
+
+    await verifyAdminPasswordForDelete(
+      admin,
+      input.password,
+      requestHeaders,
+      "Incorrect password — the organization was not permanently deleted.",
+    );
+
+    const counts = await prisma.$transaction(async (tx) => {
+      // Re-check inside the transaction: a restore racing the purge
+      // must win, never purge a live organization.
+      const current = await tx.organization.findUnique({
+        where: { id: organization.id },
+        select: { deletedAt: true },
+      });
+      if (!current) throw AppError.notFound("Organization not found");
+      if (!current.deletedAt) {
+        throw new AppError(
+          `Organization "${organization.name}" is not deleted — soft-delete it first, then delete it permanently.`,
+          "ORGANIZATION_NOT_SOFT_DELETED",
+          409,
+        );
+      }
+      const payments = await tx.payment.deleteMany({
+        where: { organizationId: organization.id },
+      });
+      const invoices = await tx.invoice.deleteMany({
+        where: { organizationId: organization.id },
+      });
+      const subscriptions = await tx.subscription.deleteMany({
+        where: { organizationId: organization.id },
+      });
+      const workspaces = await tx.workspace.deleteMany({
+        where: { organizationId: organization.id },
+      });
+      await tx.organization.delete({ where: { id: organization.id } });
+      return {
+        payments: payments.count,
+        invoices: invoices.count,
+        subscriptions: subscriptions.count,
+        workspaces: workspaces.count,
+      };
+    });
+
+    await logPlatformAction(admin, "organization.purged", {
+      targetType: "organization",
+      targetId: organization.id,
+      metadata: { name: organization.name, slug: organization.slug, counts },
+    });
+    return { id: organization.id, name: organization.name, counts };
   },
 
   /**
