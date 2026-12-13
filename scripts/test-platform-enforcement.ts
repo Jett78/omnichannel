@@ -31,6 +31,8 @@
  *
  * Probe rows use unique names/emails per run and are cleaned up.
  */
+import { readFileSync } from "node:fs";
+
 import { PrismaPg } from "@prisma/adapter-pg";
 import { hashPassword } from "better-auth/crypto";
 
@@ -178,7 +180,11 @@ async function main(): Promise<void> {
 
   // ── Starter HARD: structural blocks ────────────────────────────────
   const a = await makeCustomer(superadmin.cookie, starter.id, "a", false);
-  await setMode(superadmin.cookie, a.subscription.id, "HARD");
+  check(
+    "new subscription defaults to HARD (automatic enforcement)",
+    a.subscription.enforcementMode === "HARD",
+    `got ${a.subscription.enforcementMode}`,
+  );
   const ownerA = await signIn(a.ownerEmail, PASSWORD);
   check("owner A sign-in → 200", ownerA.status === 200, `got ${ownerA.status}`);
 
@@ -699,6 +705,54 @@ async function main(): Promise<void> {
       meteredBack?.estimatedCostUsd === null &&
       legacyBack?.provider === null &&
       legacyBack?.inputTokens === null,
+  );
+
+  // ── HARD-default migration predicate ───────────────────────────────
+  // Re-running the migration SQL must flip current public-plan
+  // SHADOW/SOFT rows to HARD and leave Internal + CANCELLED alone.
+  const internal = await prisma.plan.findFirst({
+    where: { code: "internal", version: 1 },
+    select: { id: true },
+  });
+  const migOrg = await prisma.organization.create({
+    data: { name: `Probe Migration ${runId}`, slug: `probe-migration-${runId}` },
+  });
+  cleanupOrganizationIds.push(migOrg.id);
+  const migFixtures = internal
+    ? await Promise.all([
+        prisma.subscription.create({
+          data: { organizationId: migOrg.id, planId: starter.id, status: "ACTIVE", enforcementMode: "SHADOW" },
+        }),
+        prisma.subscription.create({
+          data: { organizationId: migOrg.id, planId: starter.id, status: "TRIALING", enforcementMode: "SOFT" },
+        }),
+        prisma.subscription.create({
+          data: { organizationId: migOrg.id, planId: internal.id, status: "ACTIVE", enforcementMode: "SHADOW" },
+        }),
+        prisma.subscription.create({
+          data: { organizationId: migOrg.id, planId: starter.id, status: "CANCELLED", enforcementMode: "SHADOW" },
+        }),
+      ])
+    : [];
+  const migrationSql = readFileSync(
+    "prisma/migrations/20261213180000_enforcement_hard_default/migration.sql",
+    "utf8",
+  );
+  for (const statement of migrationSql.split(/;\s*\n/).map((x) => x.trim()).filter(Boolean)) {
+    await prisma.$executeRawUnsafe(statement);
+  }
+  const migModes = await Promise.all(
+    migFixtures.map((f) =>
+      prisma.subscription.findUnique({ where: { id: f.id }, select: { enforcementMode: true } }),
+    ),
+  );
+  check(
+    "migration flips public SHADOW/SOFT → HARD, Internal + CANCELLED untouched",
+    migModes[0]?.enforcementMode === "HARD" &&
+      migModes[1]?.enforcementMode === "HARD" &&
+      migModes[2]?.enforcementMode === "SHADOW" &&
+      migModes[3]?.enforcementMode === "SHADOW",
+    JSON.stringify(migModes.map((m) => m?.enforcementMode)),
   );
 
   console.log(`\n${passed} passed, ${failed} failed`);

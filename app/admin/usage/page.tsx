@@ -13,9 +13,9 @@ import { requirePlatformAdminPage } from "@/lib/platform-admin";
 import { platformPlansService } from "@/services/platform-plans.service";
 
 /**
- * Usage (Phase C shadow report): per organization, current usage vs
- * plan limits. Over-limit is highlighted for plan tuning — nothing
- * is blocked until Phase D enforcement.
+ * Usage: per organization, current usage vs plan limits.
+ * Enforcement is automatic (HARD by default); over-limit rows are
+ * highlighted for plan tuning.
  */
 export default async function AdminUsagePage() {
   await connection();
@@ -28,7 +28,7 @@ export default async function AdminUsagePage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Usage"
-        description="Shadow report: real usage against plan limits for every organization. Over-limit rows are highlighted so limits can be tuned before Phase D enforcement — nothing is blocked yet."
+        description="Real usage against plan limits for every organization. Enforcement is automatic (HARD by default); over-limit rows are highlighted."
       />
 
       {rows.length === 0 ? (

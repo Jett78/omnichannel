@@ -272,10 +272,10 @@ async function main(): Promise<void> {
   });
   const subscription = assign.json?.subscription;
   check(
-    "assign Starter trial → 201 TRIALING SHADOW",
+    "assign Starter trial → 201 TRIALING HARD (automatic default)",
     assign.status === 201 &&
       subscription?.status === "TRIALING" &&
-      subscription?.enforcementMode === "SHADOW" &&
+      subscription?.enforcementMode === "HARD" &&
       Boolean(subscription?.trialEndsAt),
     `got ${assign.status}`,
   );
@@ -380,9 +380,27 @@ async function main(): Promise<void> {
       row?.usage?.byKey?.["channels.max"] > row?.effective?.values?.["channels.max"],
   );
 
-  // ── Shadow proof: over-limit invite still succeeds ──────────────────
+  // ── Automatic enforcement: HARD blocks, SHADOW override allows ─────
   const ownerSession = await signIn(ownerEmail, PASSWORD);
   check("owner sign-in → 200", ownerSession.status === 200, `got ${ownerSession.status}`);
+  const blockedInvite = await request(
+    "POST",
+    `/api/workspaces/${workspace.id}/members`,
+    ownerSession.cookie,
+    { email: `plans-blocked-${runId}@test.local`, role: "AGENT" },
+  );
+  check(
+    "HARD default: invite beyond seat limit blocked without manual flip",
+    blockedInvite.status === 403,
+    `got ${blockedInvite.status}: ${blockedInvite.text.slice(0, 160)}`,
+  );
+  const shadowFlip = await request(
+    "PATCH",
+    `/api/admin/subscriptions/${subscription.id}`,
+    superadmin.cookie,
+    { enforcementMode: "SHADOW" },
+  );
+  check("admin override to SHADOW → 200", shadowFlip.status === 200, `got ${shadowFlip.status}`);
   const invite = await request(
     "POST",
     `/api/workspaces/${workspace.id}/members`,
@@ -390,7 +408,7 @@ async function main(): Promise<void> {
     { email: `plans-invitee-${runId}@test.local`, role: "AGENT" },
   );
   check(
-    "SHADOW: invite beyond seat limit still succeeds (nothing blocked)",
+    "SHADOW override: invite beyond seat limit still succeeds (nothing blocked)",
     invite.status === 200 || invite.status === 201,
     `got ${invite.status}: ${invite.text.slice(0, 160)}`,
   );

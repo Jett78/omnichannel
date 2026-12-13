@@ -281,8 +281,10 @@ export function SubscriptionsTable({ rows }: { rows: AdminSubscriptionSummaryRow
 /**
  * Subscription detail: assign/change plans, adjust status/enforcement
  * mode, add-ons, billing actions and overrides for ONE organization.
- * SHADOW = report only, never blocks. SOFT = plan limits/features
- * block. HARD = SOFT + lifecycle restrictions.
+ * HARD is the default for new subscriptions (automatic, like
+ * competitors). SHADOW = report only, never blocks (admin override
+ * for special cases). SOFT = plan limits/features block. HARD =
+ * SOFT + lifecycle restrictions.
  */
 export function SubscriptionDetailManager({
   row,
@@ -400,7 +402,7 @@ export function SubscriptionDetailManager({
                 ]
                   .filter(Boolean)
                   .join(" · ")
-              : "Assign a published plan to start tracking this customer (shadow mode by default)."}
+              : "Assign a published plan — hard enforcement by default (limits block; unpaid accounts lock after grace). Override the mode per organization after assigning if needed."}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-5">

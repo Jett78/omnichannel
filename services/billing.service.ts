@@ -350,7 +350,7 @@ async function switchSubscriptionPlanTx(
       planId: args.planId,
       status: "ACTIVE",
       billingInterval: args.billingInterval,
-      enforcementMode: previous?.enforcementMode ?? "SHADOW",
+      enforcementMode: previous?.enforcementMode ?? "HARD",
       currentPeriodStart: args.periodStart,
       currentPeriodEnd: addBillingInterval(args.periodStart, args.billingInterval),
       trialEndsAt: null,

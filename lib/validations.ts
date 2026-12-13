@@ -541,7 +541,7 @@ export const assignSubscriptionSchema = z.object({
   startTrial: z.boolean().default(false),
   trialEndsAt: z.iso.datetime().optional(),
   currentPeriodEnd: z.iso.datetime().optional(),
-  enforcementMode: z.enum(["SHADOW", "SOFT", "HARD"]).default("SHADOW"),
+  enforcementMode: z.enum(["SHADOW", "SOFT", "HARD"]).default("HARD"),
 });
 export type AssignSubscriptionInput = z.infer<typeof assignSubscriptionSchema>;
 

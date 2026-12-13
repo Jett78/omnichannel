@@ -995,7 +995,7 @@ model Subscription {
   planId             String
   status             SubscriptionStatus @default(ACTIVE)
   billingInterval    BillingInterval    @default(YEAR)
-  enforcementMode    EnforcementMode    @default(SHADOW)
+  enforcementMode    EnforcementMode    @default(HARD)
   currentPeriodStart DateTime?
   currentPeriodEnd   DateTime?
   trialEndsAt        DateTime?
