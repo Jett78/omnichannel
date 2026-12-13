@@ -185,9 +185,6 @@ export function OrganizationsManager({
   const [onboardError, setOnboardError] = useState<string | null>(null);
   const [onboardNotice, setOnboardNotice] = useState<string | null>(null);
   const [onboardPending, setOnboardPending] = useState(false);
-  const [orgName, setOrgName] = useState("");
-  const [orgError, setOrgError] = useState<string | null>(null);
-  const [orgPending, setOrgPending] = useState(false);
   const [workspaceDrafts, setWorkspaceDrafts] = useState<
     Record<string, { name: string; ownerUserId: string }>
   >({});
@@ -309,20 +306,6 @@ export function OrganizationsManager({
     router.refresh();
   }
 
-  async function createOrganization(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setOrgError(null);
-    setOrgPending(true);
-    const error = await postJson("/api/admin/organizations", { name: orgName });
-    setOrgPending(false);
-    if (error) {
-      setOrgError(error);
-      return;
-    }
-    setOrgName("");
-    clearFilters();
-    router.refresh();
-  }
 
   async function createWorkspace(organizationId: string) {
     const draft = workspaceDrafts[organizationId] ?? { name: "", ownerUserId: "" };
@@ -467,37 +450,6 @@ export function OrganizationsManager({
         ) : null}
       </section>
 
-      <section className="bg-card rounded-2xl border p-4 sm:p-5" aria-label="Create organization">
-        <h3 className="text-sm font-semibold">New organization</h3>
-        <p className="text-muted-foreground mt-0.5 text-xs">
-          One organization per customer. Assign their plan on the Subscriptions page.
-        </p>
-        <form onSubmit={(e) => void createOrganization(e)} className="mt-4 flex flex-wrap gap-3">
-          <div className="min-w-56 flex-1">
-            <Label htmlFor="org-name" className="sr-only">
-              Organization name
-            </Label>
-            <Input
-              id="org-name"
-              value={orgName}
-              onChange={(e) => setOrgName(e.target.value)}
-              placeholder="Customer / company name"
-              required
-              minLength={2}
-              maxLength={80}
-            />
-          </div>
-          <Button type="submit" disabled={orgPending}>
-            <Plus className="size-4" />
-            {orgPending ? "Creating…" : "Create organization"}
-          </Button>
-        </form>
-        {orgError ? (
-          <p className="text-destructive mt-3 text-sm" role="alert">
-            {orgError}
-          </p>
-        ) : null}
-      </section>
 
       {organizations.length > 0 || deletedOrganizations.length > 0 ? (
         <section
@@ -742,6 +694,19 @@ export function OrganizationsManager({
                                   : ""}
                               </span>
                             ) : null}
+                          </span>
+                          <span className="text-muted-foreground min-w-0 text-xs">
+                            {workspace.owner ? (
+                              <>
+                                Owner{" "}
+                                <span className="text-foreground font-medium">
+                                  {workspace.owner.name}
+                                </span>{" "}
+                                <span className="break-all">({workspace.owner.email})</span>
+                              </>
+                            ) : (
+                              <span className="text-amber-600 dark:text-amber-400">No owner</span>
+                            )}
                           </span>
                           <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
                             {workspace.memberCount} member
