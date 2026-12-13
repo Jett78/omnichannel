@@ -28,7 +28,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { SearchableSelect } from "@/components/ui/searchable-select";
+import { UserPicker } from "@/features/admin/user-picker";
 import {
   SuspendedBadge,
   WorkspaceAdminActions,
@@ -71,12 +71,6 @@ export interface AdminDeletedOrganizationRow {
   conversationCount: number;
   deletedLabel: string;
   deletedByEmail: string | null;
-}
-
-export interface AdminOwnerOption {
-  id: string;
-  name: string;
-  email: string;
 }
 
 async function postJson(url: string, body: unknown): Promise<string | null> {
@@ -183,11 +177,9 @@ function DeletedOrganizationsList({
 export function OrganizationsManager({
   organizations,
   deletedOrganizations,
-  owners,
 }: {
   organizations: AdminOrganizationRow[];
   deletedOrganizations: AdminDeletedOrganizationRow[];
-  owners: AdminOwnerOption[];
 }) {
   const router = useRouter();
   const [onboard, setOnboard] = useState({
@@ -767,7 +759,6 @@ export function OrganizationsManager({
                               suspensionReason: workspace.suspensionReason,
                               owner: workspace.owner,
                             }}
-                            owners={owners}
                           />
                         </li>
                       ))}
@@ -808,7 +799,7 @@ export function OrganizationsManager({
                   </div>
                   <div className="min-w-56 flex-1">
                     <Label htmlFor={`ws-owner-${organization.id}`}>Owner</Label>
-                    <SearchableSelect
+                    <UserPicker
                       id={`ws-owner-${organization.id}`}
                       className="mt-1.5"
                       value={draft.ownerUserId}
@@ -818,14 +809,6 @@ export function OrganizationsManager({
                           [organization.id]: { ...draft, ownerUserId },
                         }))
                       }
-                      options={owners.map((owner) => ({
-                        value: owner.id,
-                        label: owner.name,
-                        sublabel: owner.email,
-                      }))}
-                      placeholder="Choose the workspace owner…"
-                      searchPlaceholder="Search by name or email…"
-                      emptyText="No users match."
                     />
                   </div>
                   <Button

@@ -3,7 +3,11 @@ import { randomBytes } from "node:crypto";
 import { auth } from "@/lib/auth";
 import { getEnv } from "@/lib/env";
 import { AppError } from "@/lib/errors";
-import { sendSetPasswordEmail } from "@/lib/mail";
+import {
+  sendAccountDeletedEmail,
+  sendPlatformAdminChangedEmail,
+  sendSetPasswordEmail,
+} from "@/lib/mail";
 import { logPlatformAction, type PlatformAdmin } from "@/lib/platform-admin";
 import { prisma } from "@/lib/prisma";
 import {
@@ -12,6 +16,7 @@ import {
   createOrganizationSchema,
   createOrganizationWorkspaceSchema,
   deleteOrganizationSchema,
+  deleteUserSchema,
   onboardCustomerSchema,
   purgeOrganizationSchema,
   suspendWorkspaceSchema,
@@ -20,6 +25,7 @@ import {
   type CreateOrganizationInput,
   type CreateOrganizationWorkspaceInput,
   type DeleteOrganizationInput,
+  type DeleteUserInput,
   type OnboardCustomerInput,
   type PurgeOrganizationInput,
   type SuspendWorkspaceInput,
@@ -113,6 +119,57 @@ async function verifyAdminPassword(
     throw new AppError(failureMessage, "INVALID_PASSWORD", 403);
   }
   adminPasswordFailures.delete(admin.id);
+}
+
+
+/** Fields the admin Users tables need — shared by admins + page. */
+const adminUserSelect = {
+  id: true,
+  name: true,
+  email: true,
+  emailVerified: true,
+  isPlatformAdmin: true,
+  createdAt: true,
+  _count: { select: { memberships: true } },
+  // Distinct workspace roles held anywhere — drives role badges.
+  // Only ever loaded for one page of users (or the few platform
+  // admins), never the whole user table.
+  memberships: { select: { role: true } },
+  accounts: {
+    where: { providerId: "credential" },
+    select: { password: true },
+    take: 1,
+  },
+} as const;
+
+function toAdminUserRow(user: {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  isPlatformAdmin: boolean;
+  createdAt: Date;
+  _count: { memberships: number };
+  memberships: { role: string }[];
+  accounts: { password: string | null }[];
+}) {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    emailVerified: user.emailVerified,
+    isPlatformAdmin: user.isPlatformAdmin,
+    createdAt: user.createdAt,
+    workspaceCount: user._count.memberships,
+    roles: [...new Set(user.memberships.map((membership) => membership.role))].sort(
+      (a, b) =>
+        ["OWNER", "ADMIN", "AGENT", "VIEWER"].indexOf(a) -
+        ["OWNER", "ADMIN", "AGENT", "VIEWER"].indexOf(b),
+    ),
+    // Admin-created users have no credential account until they set
+    // a password — that is exactly who "resend set-password" is for.
+    hasPassword: Boolean(user.accounts[0]?.password),
+  };
 }
 
 export const platformProvisioningService = {
@@ -845,45 +902,185 @@ export const platformProvisioningService = {
     }));
   },
 
-  async listUsers() {
+  /**
+   * Platform admins only — small by nature, loaded whole for the
+   * Users page top section. Regular users are NEVER loaded whole:
+   * listUsersPage/searchUsers below are the only list paths, so the
+   * console stays fast with thousands of accounts.
+   */
+  async listPlatformAdmins() {
     const users = await prisma.user.findMany({
-      orderBy: { createdAt: "asc" },
+      where: { isPlatformAdmin: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: adminUserSelect,
+    });
+    return users.map(toAdminUserRow);
+  },
+
+  /**
+   * One page of NON-platform-admin users for the Users table.
+   * Server-side search (name/email contains, insensitive), role
+   * filter (holds the role in ANY workspace), count + skip/take.
+   * Memberships are only loaded for the page's users (roles +
+   * workspace count), never for the whole table.
+   */
+  async listUsersPage(input: {
+    search?: string;
+    role?: "ALL" | "OWNER" | "ADMIN" | "AGENT" | "VIEWER";
+    page?: number;
+    pageSize?: number;
+  }) {
+    const pageSize = Math.min(100, Math.max(1, Math.floor(input.pageSize ?? 20) || 20));
+    const search = input.search?.trim();
+    const where = {
+      isPlatformAdmin: false,
+      ...(search
+        ? {
+            OR: [
+              { name: { contains: search, mode: "insensitive" as const } },
+              { email: { contains: search, mode: "insensitive" as const } },
+            ],
+          }
+        : {}),
+      ...(input.role && input.role !== "ALL"
+        ? { memberships: { some: { role: input.role } } }
+        : {}),
+    };
+    const total = await prisma.user.count({ where });
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(totalPages, Math.max(1, Math.floor(input.page ?? 1) || 1));
+    const users = await prisma.user.findMany({
+      where,
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+      select: adminUserSelect,
+    });
+    return { items: users.map(toAdminUserRow), total, page, pageSize, totalPages };
+  },
+
+  /**
+   * Owner-picker search: at most `limit` (default/cap 10) users by
+   * name/email, plus the full match total for the "keep typing"
+   * hint. Includes platform admins — they can own workspaces too.
+   */
+  async searchUsers(input: { q?: string; limit?: number }) {
+    const limit = Math.min(10, Math.max(1, Math.floor(input.limit ?? 10) || 10));
+    const q = input.q?.trim();
+    const where = q
+      ? {
+          OR: [
+            { name: { contains: q, mode: "insensitive" as const } },
+            { email: { contains: q, mode: "insensitive" as const } },
+          ],
+        }
+      : {};
+    const [total, items] = await Promise.all([
+      prisma.user.count({ where }),
+      prisma.user.findMany({
+        where,
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        take: limit,
+        select: { id: true, name: true, email: true },
+      }),
+    ]);
+    return { items, total };
+  },
+
+  /**
+   * Hard-delete a user account (password-gated, same throttle
+   * bucket as org delete/purge and platform-admin grant/revoke).
+   * Guards: never yourself, never a platform admin (revoke first),
+   * never the sole OWNER of a workspace (transfer ownership first —
+   * the error names the workspaces). FK behavior (schema-verified,
+   * no Restrict relations point at User): Session/Account/
+   * WorkspaceMember/TeamMember/Notification/OAuthConnectionSession/
+   * BillingRequest cascade; Message.senderUserId, Conversation and
+   * ConversationAssignment assignee, Invitation.invitedBy, AuditLog
+   * and PlatformAuditLog actor SetNull — conversation history stays,
+   * authorless. createdById-style fields are plain strings (no FK)
+   * and stay as historical snapshots. The deleted-notice email is
+   * attempted BEFORE the row is removed; failure never blocks.
+   */
+  async deleteUser(
+    admin: PlatformAdmin,
+    userId: string,
+    rawInput: DeleteUserInput,
+    requestHeaders: Headers,
+  ) {
+    const input = deleteUserSchema.parse(rawInput);
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
       select: {
         id: true,
         name: true,
         email: true,
-        emailVerified: true,
         isPlatformAdmin: true,
-        createdAt: true,
         _count: { select: { memberships: true } },
-        // Distinct workspace roles held anywhere — drives the Users
-        // page role badges + Owner/Admin/Agent/Viewer filter. One
-        // membership include for the whole list, deduped below.
-        memberships: { select: { role: true } },
-        accounts: {
-          where: { providerId: "credential" },
-          select: { password: true },
-          take: 1,
+        memberships: {
+          where: { role: "OWNER" },
+          select: {
+            workspaceId: true,
+            workspace: { select: { name: true } },
+          },
         },
       },
     });
-    return users.map((user) => ({
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      emailVerified: user.emailVerified,
-      isPlatformAdmin: user.isPlatformAdmin,
-      createdAt: user.createdAt,
-      workspaceCount: user._count.memberships,
-      roles: [...new Set(user.memberships.map((membership) => membership.role))].sort(
-        (a, b) =>
-          ["OWNER", "ADMIN", "AGENT", "VIEWER"].indexOf(a) -
-          ["OWNER", "ADMIN", "AGENT", "VIEWER"].indexOf(b),
-      ),
-      // Admin-created users have no credential account until they set
-      // a password — that is exactly who "resend set-password" is for.
-      hasPassword: Boolean(user.accounts[0]?.password),
-    }));
+    if (!user) throw AppError.notFound("User not found");
+    await verifyAdminPassword(
+      admin,
+      input.password,
+      requestHeaders,
+      "Incorrect password — the user was not deleted.",
+    );
+    if (user.id === admin.id) {
+      throw new AppError("You cannot delete your own account.", "USER_DELETE_BLOCKED", 409);
+    }
+    if (user.isPlatformAdmin) {
+      throw new AppError(
+        "This user is a platform admin — revoke platform admin first, then delete.",
+        "USER_DELETE_BLOCKED",
+        409,
+      );
+    }
+    if (user.memberships.length > 0) {
+      // Sole owner = no OTHER owner membership on that workspace.
+      const workspaceIds = user.memberships.map((m) => m.workspaceId);
+      const otherOwners = await prisma.workspaceMember.findMany({
+        where: { workspaceId: { in: workspaceIds }, role: "OWNER", userId: { not: user.id } },
+        select: { workspaceId: true },
+      });
+      const covered = new Set(otherOwners.map((m) => m.workspaceId));
+      const soleOwned = user.memberships.filter((m) => !covered.has(m.workspaceId));
+      if (soleOwned.length > 0) {
+        const names = soleOwned.map((m) => m.workspace.name).join(", ");
+        throw new AppError(
+          `This user is the sole owner of: ${names}. Transfer ownership first (workspace Edit), then delete.`,
+          "USER_DELETE_BLOCKED",
+          409,
+        );
+      }
+    }
+    // Capture + notify before the row (and its address) is gone.
+    let emailSent = true;
+    try {
+      await sendAccountDeletedEmail(user.email, user.name);
+    } catch (error) {
+      emailSent = false;
+      console.error(`[provisioning] account-deleted email failed for ${user.email}`, error);
+    }
+    await prisma.user.delete({ where: { id: user.id } });
+    await logPlatformAction(admin, "user.deleted", {
+      targetType: "user",
+      targetId: user.id,
+      metadata: {
+        email: user.email,
+        name: user.name,
+        workspaceCount: user._count.memberships,
+        emailSent,
+      },
+    });
+    return { id: user.id, email: user.email, emailSent };
   },
 
   /**
@@ -994,7 +1191,7 @@ export const platformProvisioningService = {
   ) {
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, email: true, isPlatformAdmin: true },
+      select: { id: true, name: true, email: true, isPlatformAdmin: true },
     });
     if (!user) throw AppError.notFound("User not found");
     await verifyAdminPassword(
@@ -1006,7 +1203,12 @@ export const platformProvisioningService = {
         : "Incorrect password — platform admin was not revoked.",
     );
     if (user.isPlatformAdmin === isPlatformAdmin) {
-      return { id: user.id, email: user.email, isPlatformAdmin: user.isPlatformAdmin };
+      return {
+        id: user.id,
+        email: user.email,
+        isPlatformAdmin: user.isPlatformAdmin,
+        emailSent: false,
+      };
     }
     if (!isPlatformAdmin) {
       const adminCount = await prisma.user.count({ where: { isPlatformAdmin: true } });
@@ -1019,15 +1221,31 @@ export const platformProvisioningService = {
       data: { isPlatformAdmin },
       select: { id: true, email: true, isPlatformAdmin: true },
     });
+    // Notify the affected user; mail failure never blocks the change.
+    let emailSent = true;
+    try {
+      await sendPlatformAdminChangedEmail(user.email, {
+        name: user.name,
+        granted: isPlatformAdmin,
+        adminUrl: `${getEnv().APP_URL}/admin`,
+        grantedByName: admin.name,
+      });
+    } catch (error) {
+      emailSent = false;
+      console.error(
+        `[provisioning] platform-admin email failed for ${user.email}`,
+        error,
+      );
+    }
     await logPlatformAction(
       admin,
       isPlatformAdmin ? "platform_admin.granted" : "platform_admin.revoked",
       {
         targetType: "user",
         targetId: user.id,
-        metadata: { email: user.email, via: "admin-console" },
+        metadata: { email: user.email, via: "admin-console", emailSent },
       },
     );
-    return updated;
+    return { ...updated, emailSent };
   },
 };

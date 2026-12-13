@@ -7,11 +7,11 @@ import {
   Search,
   ShieldCheck,
   ShieldOff,
+  Trash2,
   UserPlus,
   X,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
-import { useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { PaginationBar } from "@/components/pagination-bar";
 import {
@@ -44,6 +44,30 @@ export interface AdminUserRow {
 }
 
 const PAGE_SIZE = 20;
+const SEARCH_DEBOUNCE_MS = 300;
+
+export interface AdminUsersPageData {
+  items: AdminUserRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+interface AdminUserApiRow extends Omit<AdminUserRow, "createdLabel"> {
+  createdAt: string;
+}
+
+function toRow(user: AdminUserApiRow): AdminUserRow {
+  return {
+    ...user,
+    createdLabel: new Date(user.createdAt).toLocaleDateString("en-GB", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    }),
+  };
+}
 
 const ROLE_FILTERS: { value: WorkspaceRole | "ALL"; label: string }[] = [
   { value: "ALL", label: "All" },
@@ -117,23 +141,27 @@ function UserCell({ user }: { user: AdminUserRow }) {
 /**
  * Users (Phase B): create a customer account (set-password email is
  * sent — no password ever passes through the superadmin), resend that
- * email until they set one, and grant/revoke platform admin.
+ * email until they set one, grant/revoke platform admin, and delete
+ * user accounts.
  *
  * Layout: New user form, then Platform admins (their own section —
- * they never appear in All users), then All users as a table with
- * workspace-role filter chips, search, and 20-per-page pagination.
- * Filtering/pagination are client-side over the loaded list (admin
- * scale). Granting or revoking platform admin requires the acting
- * superadmin's own password, verified server-side.
+ * they never appear in All users, and are not deletable there:
+ * revoke first), then All users as a table. All users is
+ * SERVER-paginated (20/page): search (debounced 300ms), workspace-
+ * role filter, and paging fetch GET /api/admin/users, so thousands
+ * of accounts never load at once. Grant/revoke/delete require the
+ * acting superadmin's own password, verified server-side, and email
+ * the affected user (failure is reported, never blocks the action).
  */
 export function UsersManager({
-  users,
+  initialPlatformAdmins,
+  initialPage,
   currentAdminId,
 }: {
-  users: AdminUserRow[];
+  initialPlatformAdmins: AdminUserRow[];
+  initialPage: AdminUsersPageData;
   currentAdminId: string;
 }) {
-  const router = useRouter();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
@@ -143,9 +171,18 @@ export function UsersManager({
   const [rowError, setRowError] = useState<string | null>(null);
   const [rowNotice, setRowNotice] = useState<string | null>(null);
 
+  const [platformAdmins, setPlatformAdmins] = useState(initialPlatformAdmins);
+  const [items, setItems] = useState(initialPage.items);
+  const [total, setTotal] = useState(initialPage.total);
+  const [totalAll, setTotalAll] = useState(initialPage.total);
+  const [totalPages, setTotalPages] = useState(initialPage.totalPages);
+  const [page, setPage] = useState(initialPage.page);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<WorkspaceRole | "ALL">("ALL");
-  const [page, setPage] = useState(1);
 
   const [adminTarget, setAdminTarget] = useState<{
     user: AdminUserRow;
@@ -156,40 +193,80 @@ export function UsersManager({
   const [adminError, setAdminError] = useState<string | null>(null);
   const [adminPending, setAdminPending] = useState(false);
 
-  const platformAdmins = useMemo(
-    () => users.filter((user) => user.isPlatformAdmin),
-    [users],
-  );
-  const regularUsers = useMemo(
-    () => users.filter((user) => !user.isPlatformAdmin),
-    [users],
-  );
+  const [deleteTarget, setDeleteTarget] = useState<AdminUserRow | null>(null);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [showDeletePassword, setShowDeletePassword] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletePending, setDeletePending] = useState(false);
 
-  const filtersActive = search.trim() !== "" || roleFilter !== "ALL";
-  const filteredUsers = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return regularUsers.filter((user) => {
-      if (roleFilter !== "ALL" && !user.roles.includes(roleFilter)) return false;
-      if (
-        query &&
-        !user.name.toLowerCase().includes(query) &&
-        !user.email.toLowerCase().includes(query)
-      ) {
-        return false;
+  const filtersActive = debouncedSearch.trim() !== "" || roleFilter !== "ALL";
+  const requestSequence = useRef(0);
+  const firstRender = useRef(true);
+
+  // Debounce search typing into one server request.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const fetchPage = useCallback(
+    async (targetPage: number) => {
+      const sequence = ++requestSequence.current;
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const params = new URLSearchParams({
+          page: String(targetPage),
+          pageSize: String(PAGE_SIZE),
+          role: roleFilter,
+        });
+        if (debouncedSearch.trim()) params.set("search", debouncedSearch.trim());
+        const res = await fetch(`/api/admin/users?${params.toString()}`);
+        if (sequence !== requestSequence.current) return;
+        const data = (await res.json().catch(() => null)) as {
+          items?: AdminUserApiRow[];
+          total?: number;
+          page?: number;
+          totalPages?: number;
+          error?: { message?: string };
+        } | null;
+        if (!res.ok || !data?.items) {
+          throw new Error(data?.error?.message ?? "Could not load users.");
+        }
+        setItems(data.items.map(toRow));
+        setTotal(data.total ?? 0);
+        setTotalPages(data.totalPages ?? 1);
+        setPage(data.page ?? targetPage);
+        if (!debouncedSearch.trim() && roleFilter === "ALL") {
+          setTotalAll(data.total ?? 0);
+        }
+      } catch (error) {
+        if (sequence !== requestSequence.current) return;
+        setLoadError(
+          error instanceof Error ? error.message : "Could not load users.",
+        );
+      } finally {
+        if (sequence === requestSequence.current) setLoading(false);
       }
-      return true;
-    });
-  }, [regularUsers, search, roleFilter]);
-
-  const pageCount = Math.max(1, Math.ceil(filteredUsers.length / PAGE_SIZE));
-  const safePage = Math.min(page, pageCount);
-  const pageUsers = filteredUsers.slice(
-    (safePage - 1) * PAGE_SIZE,
-    safePage * PAGE_SIZE,
+    },
+    [debouncedSearch, roleFilter],
   );
+
+  useEffect(() => {
+    // First page already arrived with the server render.
+    if (firstRender.current) {
+      firstRender.current = false;
+      return;
+    }
+    void fetchPage(page);
+  }, [fetchPage, page]);
 
   function clearFilters() {
     setSearch("");
+    setDebouncedSearch("");
     setRoleFilter("ALL");
     setPage(1);
   }
@@ -213,8 +290,12 @@ export function UsersManager({
     );
     setName("");
     setEmail("");
+    // Show the new account: reset filters and reload page 1 (the
+    // fetch effect refetches if filters/page changed; force it here
+    // for the already-unfiltered page-1 case).
+    const wasFiltered = filtersActive || page !== 1;
     clearFilters();
-    router.refresh();
+    if (!wasFiltered) void fetchPage(1);
   }
 
   async function resendSetPassword(user: AdminUserRow) {
@@ -231,7 +312,6 @@ export function UsersManager({
       return;
     }
     setRowNotice(`Set-password email resent to ${user.email}.`);
-    router.refresh();
   }
 
   function openAdminDialog(user: AdminUserRow, action: "grant" | "revoke") {
@@ -245,7 +325,7 @@ export function UsersManager({
     if (!adminTarget || !adminPassword) return;
     setAdminError(null);
     setAdminPending(true);
-    const { error } = await requestJson(
+    const { error, data } = await requestJson(
       `/api/admin/users/${adminTarget.user.id}/platform-admin`,
       "PATCH",
       { isPlatformAdmin: adminTarget.action === "grant", password: adminPassword },
@@ -255,15 +335,55 @@ export function UsersManager({
       setAdminError(error);
       return;
     }
+    const emailSent =
+      (data?.user as { emailSent?: boolean } | undefined)?.emailSent !== false;
+    const target = adminTarget.user;
     setRowError(null);
     setRowNotice(
       adminTarget.action === "grant"
-        ? `${adminTarget.user.name} is now a platform admin.`
-        : `Platform admin revoked for ${adminTarget.user.name}.`,
+        ? `${target.name} is now a platform admin.${emailSent ? ` A notification email was sent to ${target.email}.` : " The notification email could not be sent."}`
+        : `Platform admin revoked for ${target.name}.${emailSent ? ` A notification email was sent to ${target.email}.` : " The notification email could not be sent."}`,
     );
+    if (adminTarget.action === "grant") {
+      setPlatformAdmins((prev) => [...prev, { ...target, isPlatformAdmin: true }]);
+    } else {
+      setPlatformAdmins((prev) => prev.filter((user) => user.id !== target.id));
+    }
     setAdminTarget(null);
     setAdminPassword("");
-    router.refresh();
+    void fetchPage(page);
+  }
+
+  function openDeleteDialog(user: AdminUserRow) {
+    setDeleteTarget(user);
+    setDeletePassword("");
+    setShowDeletePassword(false);
+    setDeleteError(null);
+  }
+
+  async function submitDelete() {
+    if (!deleteTarget || !deletePassword) return;
+    setDeleteError(null);
+    setDeletePending(true);
+    const { error, data } = await requestJson(
+      `/api/admin/users/${deleteTarget.id}/delete`,
+      "POST",
+      { password: deletePassword },
+    );
+    setDeletePending(false);
+    if (error) {
+      setDeleteError(error);
+      return;
+    }
+    const emailSent = data?.emailSent !== false;
+    setRowError(null);
+    setRowNotice(
+      `${deleteTarget.name} (${deleteTarget.email}) has been deleted.${emailSent ? " A notification email was sent to that address." : " The notification email could not be sent."}`,
+    );
+    setDeleteTarget(null);
+    setDeletePassword("");
+    // Refetch; if this was the last row of a later page, step back.
+    void fetchPage(items.length === 1 && page > 1 ? page - 1 : page);
   }
 
   return (
@@ -391,7 +511,7 @@ export function UsersManager({
 
       <section className="bg-card rounded-2xl border" aria-label="All users">
         <div className="flex flex-col gap-3 border-b px-4 py-3 sm:px-5">
-          <h3 className="text-sm font-semibold">All users ({regularUsers.length})</h3>
+          <h3 className="text-sm font-semibold">All users ({totalAll})</h3>
           <div className="flex flex-wrap items-center gap-3">
             <div className="relative min-w-56 flex-1 sm:max-w-xs">
               <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
@@ -401,10 +521,7 @@ export function UsersManager({
               <Input
                 id="users-search"
                 value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(1);
-                }}
+                onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search name or email…"
                 className="pl-8"
               />
@@ -439,15 +556,28 @@ export function UsersManager({
               </button>
             ))}
             <span className="text-muted-foreground ml-auto text-xs tabular-nums">
-              {filteredUsers.length} of {regularUsers.length} user
-              {regularUsers.length === 1 ? "" : "s"}
+              {loading ? "Loading…" : `${total} of ${totalAll} user${totalAll === 1 ? "" : "s"}`}
             </span>
           </div>
         </div>
 
-        {regularUsers.length === 0 ? (
+        {loadError ? (
+          <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
+            <p className="text-destructive text-sm" role="alert">
+              {loadError}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void fetchPage(page)}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : totalAll === 0 && !filtersActive ? (
           <p className="text-muted-foreground px-4 py-10 text-center text-sm">No users yet.</p>
-        ) : filteredUsers.length === 0 ? (
+        ) : items.length === 0 && !loading ? (
           <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
             <p className="text-muted-foreground text-sm">
               No users match this search and filters.
@@ -458,7 +588,7 @@ export function UsersManager({
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
+            <div className={loading ? "overflow-x-auto opacity-60" : "overflow-x-auto"}>
               <table className="w-full min-w-[760px] text-sm">
                 <thead>
                   <tr className="bg-muted/30 text-muted-foreground border-b text-left text-xs">
@@ -472,7 +602,7 @@ export function UsersManager({
                   </tr>
                 </thead>
                 <tbody className="divide-y">
-                  {pageUsers.map((user) => (
+                  {items.map((user) => (
                     <tr key={user.id} className="hover:bg-muted/30">
                       <td className="px-4 py-3 sm:px-5">
                         <UserCell user={user} />
@@ -507,6 +637,16 @@ export function UsersManager({
                             <ShieldCheck className="size-4" />
                             Make platform admin
                           </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="text-destructive hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-500/10 dark:hover:text-red-300"
+                            onClick={() => openDeleteDialog(user)}
+                          >
+                            <Trash2 className="size-4" />
+                            Delete
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -516,15 +656,19 @@ export function UsersManager({
             </div>
             <div className="border-t px-4 py-3 sm:px-5">
               <PaginationBar
-                page={safePage}
-                pageCount={pageCount}
+                page={page}
+                pageCount={totalPages}
                 onPageChange={setPage}
                 summary={
-                  <>
-                    Showing {(safePage - 1) * PAGE_SIZE + 1}–
-                    {Math.min(safePage * PAGE_SIZE, filteredUsers.length)} of{" "}
-                    {filteredUsers.length} user{filteredUsers.length === 1 ? "" : "s"}
-                  </>
+                  total === 0 ? (
+                    <>No users</>
+                  ) : (
+                    <>
+                      Showing {(page - 1) * PAGE_SIZE + 1}–
+                      {Math.min(page * PAGE_SIZE, total)} of {total} user
+                      {total === 1 ? "" : "s"}
+                    </>
+                  )
                 }
               />
             </div>
@@ -620,6 +764,79 @@ export function UsersManager({
                   : adminTarget?.action === "grant"
                     ? "Make platform admin"
                     : "Revoke admin"}
+              </Button>
+            </AlertDialogFooter>
+          </form>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deletePending) {
+            setDeleteTarget(null);
+            setDeletePassword("");
+            setDeleteError(null);
+            setShowDeletePassword(false);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {deleteTarget?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently deletes the account {deleteTarget?.name} (
+              {deleteTarget?.email}) — their sign-in, sessions, and workspace
+              memberships are removed and cannot be restored. Messages they sent
+              remain in conversations without an author. If they are the sole
+              owner of a workspace, transfer ownership first (workspace Edit) —
+              the delete will be blocked until then. A notification email is
+              sent to {deleteTarget?.email}.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitDelete();
+            }}
+            className="flex flex-col gap-3"
+          >
+            <div>
+              <Label htmlFor="delete-user-password">Your password</Label>
+              <div className="relative mt-1.5">
+                <Input
+                  id="delete-user-password"
+                  type={showDeletePassword ? "text" : "password"}
+                  value={deletePassword}
+                  onChange={(e) => setDeletePassword(e.target.value)}
+                  placeholder="Enter your account password to confirm"
+                  autoComplete="current-password"
+                  className="pr-10"
+                />
+                <button
+                  type="button"
+                  aria-label={showDeletePassword ? "Hide password" : "Show password"}
+                  className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2.5 -translate-y-1/2"
+                  onClick={() => setShowDeletePassword((prev) => !prev)}
+                >
+                  {showDeletePassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </button>
+              </div>
+            </div>
+            {deleteError ? (
+              <p className="text-destructive text-sm" role="alert">
+                {deleteError}
+              </p>
+            ) : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={deletePending}>Cancel</AlertDialogCancel>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={!deletePassword || deletePending}
+              >
+                <Trash2 className="size-4" />
+                {deletePending ? "Deleting…" : "Delete user"}
               </Button>
             </AlertDialogFooter>
           </form>

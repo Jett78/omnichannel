@@ -142,6 +142,9 @@ model User {
   notifications Notification[]
   oauthSessions OAuthConnectionSession[]
   billingRequests BillingRequest[] @relation("BillingRequestRequester")
+
+  // Admin Users list: non-admin page + count in createdAt order.
+  @@index([isPlatformAdmin, createdAt])
 }
 
 // Better Auth — session (database sessions, Prisma adapter)
@@ -318,6 +321,8 @@ model WorkspaceMember {
 
   @@unique([workspaceId, userId])
   @@index([userId])
+  // Admin Users role filter: EXISTS membership with a given role.
+  @@index([role, userId])
 }
 
 model Invitation {

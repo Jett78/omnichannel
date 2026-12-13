@@ -152,9 +152,13 @@ async function main(): Promise<void> {
   check("non-admin member signs in", memberSignIn.status === 200, `status ${memberSignIn.status}`);
 
   // ── Roles payload ─────────────────────────────────────────────────
-  const list = await request("GET", "/api/admin/users", adminCookie);
+  const list = await request(
+    "GET",
+    `/api/admin/users?search=${encodeURIComponent(target.email)}`,
+    adminCookie,
+  );
   check("GET /api/admin/users → 200", list.status === 200, `status ${list.status}`);
-  const rows = (list.json?.users as { id: string; roles?: string[] }[] | undefined) ?? [];
+  const rows = (list.json?.items as { id: string; roles?: string[] }[] | undefined) ?? [];
   const targetRow = rows.find((row) => row.id === target.id);
   check(
     "target roles deduped owner-first [OWNER, AGENT]",
@@ -203,6 +207,12 @@ async function main(): Promise<void> {
     password: SUPERADMIN_PASSWORD,
   });
   check("grant with correct password → 200", grant.status === 200, `status ${grant.status}`);
+  check(
+    "grant response reports emailSent (mail attempted, never blocks)",
+    typeof (grant.json?.user as { emailSent?: unknown } | undefined)?.emailSent ===
+      "boolean",
+    `got ${JSON.stringify(grant.json)}`,
+  );
   const afterGrant = await prisma.user.findUnique({
     where: { id: target.id },
     select: { isPlatformAdmin: true },

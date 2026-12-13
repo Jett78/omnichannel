@@ -33,6 +33,9 @@ export function SearchableSelect({
   emptyText = "No matches.",
   disabled = false,
   className,
+  onQueryChange,
+  totalMatches,
+  loading = false,
 }: {
   id?: string;
   value: string;
@@ -43,6 +46,16 @@ export function SearchableSelect({
   emptyText?: string;
   disabled?: boolean;
   className?: string;
+  /**
+   * Async mode: called with the typed query (and "" on open) so the
+   * parent can fetch server-side matches into `options`. Local
+   * filtering still applies on top — server matches by the same
+   * label/sublabel text pass through unchanged.
+   */
+  onQueryChange?: (query: string) => void;
+  /** Full server match count for the "keep typing" hint (async mode). */
+  totalMatches?: number;
+  loading?: boolean;
 }) {
   const listboxId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -87,6 +100,7 @@ export function SearchableSelect({
     }
     setOpen(true);
     setQuery("");
+    onQueryChange?.("");
     const selectedIndex = options.findIndex((option) => option.value === value);
     setHighlighted(selectedIndex >= 0 && selectedIndex < MAX_VISIBLE ? selectedIndex : 0);
   }
@@ -149,6 +163,7 @@ export function SearchableSelect({
         onChange={(event) => {
           setQuery(event.target.value);
           setHighlighted(0);
+          onQueryChange?.(event.target.value);
           if (!open) setOpen(true);
         }}
         onKeyDown={onKeyDown}
@@ -180,7 +195,9 @@ export function SearchableSelect({
         >
           <ul id={listboxId} role="listbox" className="max-h-72 overflow-y-auto p-1">
             {visible.length === 0 ? (
-              <li className="text-muted-foreground px-2.5 py-3 text-sm">{emptyText}</li>
+              <li className="text-muted-foreground px-2.5 py-3 text-sm">
+                {loading ? "Searching…" : emptyText}
+              </li>
             ) : (
               visible.map((option, index) => {
                 const isSelected = option.value === value;
@@ -212,10 +229,13 @@ export function SearchableSelect({
               })
             )}
           </ul>
-          {matches.length > MAX_VISIBLE ? (
+          {(totalMatches ?? matches.length) > MAX_VISIBLE ? (
             <p className="text-muted-foreground border-t px-3 py-2 text-xs">
-              Showing {MAX_VISIBLE} of {matches.length} — keep typing to narrow.
+              Showing {MAX_VISIBLE} of {totalMatches ?? matches.length} — keep typing to
+              narrow.
             </p>
+          ) : loading ? (
+            <p className="text-muted-foreground border-t px-3 py-2 text-xs">Searching…</p>
           ) : null}
         </div>
       ) : null}

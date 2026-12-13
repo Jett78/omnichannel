@@ -20,11 +20,8 @@ export default async function AdminWorkspacesPage() {
   // Guard before any query — layout guard alone leaks via streaming.
   await requirePlatformAdminPage();
 
-  const [workspaces, users] = await Promise.all([
-    platformProvisioningService.listWorkspaces(),
-    platformProvisioningService.listUsers(),
-  ]);
-  const owners = users.map((user) => ({ id: user.id, name: user.name, email: user.email }));
+  // Owner picker searches server-side (UserPicker) — no full user list.
+  const workspaces = await platformProvisioningService.listWorkspaces();
 
   const groups = new Map<
     string,
@@ -134,7 +131,6 @@ export default async function AdminWorkspacesPage() {
                       suspensionReason: workspace.suspensionReason,
                       owner: workspace.owner,
                     }}
-                    owners={owners}
                   />
                 </li>
               ))}

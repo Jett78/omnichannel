@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { SearchableSelect } from "@/components/ui/searchable-select";
+import { UserPicker } from "@/features/admin/user-picker";
 
 export interface AdminWorkspaceRow {
   id: string;
@@ -35,12 +35,6 @@ export interface AdminWorkspaceRow {
   suspendedByEmail: string | null;
   suspensionReason: string | null;
   owner: { id: string; name: string; email: string } | null;
-}
-
-export interface AdminWorkspaceOwnerOption {
-  id: string;
-  name: string;
-  email: string;
 }
 
 async function sendJson(
@@ -77,10 +71,8 @@ export function SuspendedBadge() {
  */
 export function WorkspaceAdminActions({
   workspace,
-  owners,
 }: {
   workspace: AdminWorkspaceRow;
-  owners: AdminWorkspaceOwnerOption[];
 }) {
   const router = useRouter();
   const suspended = workspace.suspendedAt !== null;
@@ -252,19 +244,12 @@ export function WorkspaceAdminActions({
             </div>
             <div>
               <Label htmlFor={`edit-ws-owner-${workspace.id}`}>Owner</Label>
-              <SearchableSelect
+              <UserPicker
                 id={`edit-ws-owner-${workspace.id}`}
                 className="mt-1.5"
                 value={editOwnerId}
                 onChange={setEditOwnerId}
-                options={owners.map((owner) => ({
-                  value: owner.id,
-                  label: owner.name,
-                  sublabel: owner.email,
-                }))}
-                placeholder="Choose the workspace owner…"
-                searchPlaceholder="Search by name or email…"
-                emptyText="No users match."
+                initialOption={workspace.owner}
               />
               {ownerChanged ? (
                 <p className="text-muted-foreground mt-1.5 text-xs">

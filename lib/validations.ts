@@ -455,6 +455,10 @@ export type DeleteOrganizationInput = z.infer<typeof deleteOrganizationSchema>;
 export const purgeOrganizationSchema = deleteOrganizationSchema;
 export type PurgeOrganizationInput = z.infer<typeof purgeOrganizationSchema>;
 
+/** Admin user delete: same password-only confirmation as org delete. */
+export const deleteUserSchema = deleteOrganizationSchema;
+export type DeleteUserInput = z.infer<typeof deleteUserSchema>;
+
 /**
  * Admin workspace edit: name, slug (same rules as create — lowercase
  * letters, numbers, hyphens) and/or owner. At least one field; the

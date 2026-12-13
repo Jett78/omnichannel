@@ -12,10 +12,11 @@ export default async function AdminOrganizationsPage() {
   // Guard before any query — layout guard alone leaks via streaming.
   const admin = await requirePlatformAdminPage();
 
-  const [organizations, deletedOrganizations, users, subscriptionRows] = await Promise.all([
+  // Owner picker searches server-side (UserPicker) — no full user
+  // list is loaded into this page.
+  const [organizations, deletedOrganizations, subscriptionRows] = await Promise.all([
     platformProvisioningService.listOrganizations(admin.id),
     platformProvisioningService.listDeletedOrganizations(),
-    platformProvisioningService.listUsers(),
     platformPlansService.listSubscriptions(),
   ]);
   const planByOrg = new Map(
@@ -68,7 +69,6 @@ export default async function AdminOrganizationsPage() {
             : "",
           deletedByEmail: organization.deletedByEmail,
         }))}
-        owners={users.map((user) => ({ id: user.id, name: user.name, email: user.email }))}
       />
     </div>
   );

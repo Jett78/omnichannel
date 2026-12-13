@@ -321,3 +321,42 @@ export async function sendPlanChangedEmail(
     text: `The scheduled plan change for ${input.organizationName} has taken effect: you are now on the ${input.planName} plan.${input.invoiceNumber ? ` Invoice ${input.invoiceNumber} covers the new period — please arrange payment with Nepal Tech.` : ""}`,
   });
 }
+
+/**
+ * Platform-admin grant/revoke notice (admin console). Sent to the
+ * affected user after the change; failure never blocks the action —
+ * the caller records emailSent in the audit metadata.
+ */
+export async function sendPlatformAdminChangedEmail(
+  to: string,
+  input: { name: string; granted: boolean; adminUrl: string; grantedByName?: string },
+): Promise<void> {
+  if (input.granted) {
+    await sendMail({
+      to,
+      subject: "You are now a platform admin — Unified Inbox",
+      url: input.adminUrl,
+      buttonLabel: "Open admin console",
+      text: `Hi ${input.name}, ${input.grantedByName ? `${input.grantedByName} has` : "Nepal Tech has"} made you a platform admin for Unified Inbox. You now have full access to the admin console — every customer organization, workspace, subscription, and invoice. Sign in with this email address and open the admin console below. If you weren't expecting this, contact Nepal Tech.`,
+    });
+    return;
+  }
+  await sendMail({
+    to,
+    subject: "Platform admin access removed — Unified Inbox",
+    text: `Hi ${input.name}, your platform admin access for Unified Inbox has been removed${input.grantedByName ? ` by ${input.grantedByName}` : ""}. You no longer have access to the admin console; your own workspace access is unaffected. If you weren't expecting this, contact Nepal Tech.`,
+  });
+}
+
+/**
+ * Account-deleted notice — sent to the user's address BEFORE the
+ * account row is removed (the address is captured first). Plain
+ * notice, no sensitive data, no links that need the account.
+ */
+export async function sendAccountDeletedEmail(to: string, name: string): Promise<void> {
+  await sendMail({
+    to,
+    subject: "Your Unified Inbox account has been removed",
+    text: `Hi ${name}, your Unified Inbox account (${to}) has been removed by a platform administrator. You can no longer sign in with this address. If you weren't expecting this, please contact Nepal Tech.`,
+  });
+}
