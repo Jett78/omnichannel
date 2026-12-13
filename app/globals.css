@@ -154,6 +154,18 @@
   body {
     overflow-x: clip;
   }
+  /* Radix modal scroll-lock sets `overflow: hidden` on body, which
+     makes body a scroll container and breaks every position: sticky
+     element (admin + customer sidebars, header): open a dialog while
+     scrolled down and the sidebar jumps back to the document top,
+     leaving a blank column (Jeet screenshot, 2026-12-13). `clip`
+     locks scrolling the same way without creating a scroll
+     container, so sticky keeps working; Radix's own wheel/touch
+     handlers still stop the background from scrolling. */
+  body[data-scroll-locked] {
+    overflow-x: clip !important;
+    overflow-y: clip !important;
+  }
   body {
     @apply bg-background font-sans text-foreground antialiased;
     /* Geist at a touch over regular weight app-wide (Jeet, 2026-11-26). */

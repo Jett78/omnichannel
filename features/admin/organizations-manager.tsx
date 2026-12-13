@@ -1,9 +1,20 @@
 "use client";
 
-import { Building2, Eye, EyeOff, Layers, Plus, RotateCcw, Trash2, UserPlus } from "lucide-react";
+import {
+  Building2,
+  Eye,
+  EyeOff,
+  Layers,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  UserPlus,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 
 import {
   AlertDialog,
@@ -17,6 +28,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 
 export interface AdminOrganizationRow {
   id: string;
@@ -27,8 +39,9 @@ export interface AdminOrganizationRow {
   memberCount: number;
   /** True when the acting admin belongs to one of its workspaces. */
   currentAdminIsMember: boolean;
-  /** Current plan label (Phase C), or null when unassigned. */
-  planLabel: string | null;
+  /** Current plan name + subscription status, null when unassigned. */
+  planName: string | null;
+  planStatus: string | null;
   workspaces: {
     id: string;
     name: string;
@@ -112,6 +125,55 @@ export function OrganizationsManager({
   const [deletePending, setDeletePending] = useState(false);
   const [restorePending, setRestorePending] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  // Search + status/plan filters over the loaded list (admin scale).
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [planFilter, setPlanFilter] = useState("ALL");
+  const filtersActive = search.trim() !== "" || statusFilter !== "ALL" || planFilter !== "ALL";
+
+  function clearFilters() {
+    setSearch("");
+    setStatusFilter("ALL");
+    setPlanFilter("ALL");
+  }
+
+  const planOptions = useMemo(() => {
+    const names = new Set<string>();
+    let hasNoPlan = false;
+    for (const organization of organizations) {
+      if (organization.planName) names.add(organization.planName);
+      else hasNoPlan = true;
+    }
+    return { names: [...names].sort(), hasNoPlan };
+  }, [organizations]);
+
+  const visibleOrganizations = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return organizations.filter((organization) => {
+      if (statusFilter === "NO_PLAN" && organization.planStatus !== null) return false;
+      if (
+        statusFilter !== "ALL" &&
+        statusFilter !== "NO_PLAN" &&
+        organization.planStatus !== statusFilter
+      ) {
+        return false;
+      }
+      if (planFilter === "NO_PLAN" && organization.planName !== null) return false;
+      if (planFilter !== "ALL" && planFilter !== "NO_PLAN" && organization.planName !== planFilter) {
+        return false;
+      }
+      if (!needle) return true;
+      return (
+        organization.name.toLowerCase().includes(needle) ||
+        organization.slug.toLowerCase().includes(needle) ||
+        organization.workspaces.some(
+          (workspace) =>
+            workspace.name.toLowerCase().includes(needle) ||
+            workspace.slug.toLowerCase().includes(needle),
+        )
+      );
+    });
+  }, [organizations, search, statusFilter, planFilter]);
 
   async function onboardCustomer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -131,6 +193,7 @@ export function OrganizationsManager({
       setOnboardError(data?.error?.message ?? "Something went wrong. Please try again.");
       // A partial failure may still have created the organization —
       // refresh so it shows at the top of the list either way.
+      clearFilters();
       router.refresh();
       return;
     }
@@ -144,6 +207,7 @@ export function OrganizationsManager({
     );
     setOnboard({ organizationName: "", ownerName: "", ownerEmail: "", workspaceName: "" });
     setWorkspaceTouched(false);
+    clearFilters();
     router.refresh();
   }
 
@@ -158,11 +222,19 @@ export function OrganizationsManager({
       return;
     }
     setOrgName("");
+    clearFilters();
     router.refresh();
   }
 
   async function createWorkspace(organizationId: string) {
     const draft = workspaceDrafts[organizationId] ?? { name: "", ownerUserId: "" };
+    if (!draft.ownerUserId) {
+      setWorkspaceErrors((prev) => ({
+        ...prev,
+        [organizationId]: "Choose the workspace owner.",
+      }));
+      return;
+    }
     setWorkspaceErrors((prev) => ({ ...prev, [organizationId]: null }));
     setWorkspacePending(organizationId);
     const error = await postJson(`/api/admin/organizations/${organizationId}/workspaces`, draft);
@@ -334,22 +406,108 @@ export function OrganizationsManager({
         ) : null}
       </section>
 
+      {organizations.length > 0 ? (
+        <section
+          className="bg-card flex flex-col gap-3 rounded-2xl border p-4 sm:p-5"
+          aria-label="Search and filter organizations"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative min-w-56 flex-1">
+              <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+              <Label htmlFor="org-search" className="sr-only">
+                Search organizations
+              </Label>
+              <Input
+                id="org-search"
+                className="pl-8"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search by organization or workspace name…"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <Label htmlFor="org-plan-filter" className="text-muted-foreground text-xs">
+                Plan
+              </Label>
+              <select
+                id="org-plan-filter"
+                className="border-input bg-background h-9 rounded-md border px-3 text-sm"
+                value={planFilter}
+                onChange={(e) => setPlanFilter(e.target.value)}
+              >
+                <option value="ALL">All plans</option>
+                {planOptions.names.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+                {planOptions.hasNoPlan ? <option value="NO_PLAN">No plan</option> : null}
+              </select>
+            </div>
+            {filtersActive ? (
+              <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
+                <X className="size-4" />
+                Clear filters
+              </Button>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by status">
+            {["ALL", "ACTIVE", "TRIALING", "PAST_DUE", "READ_ONLY", "SUSPENDED", "NO_PLAN"].map(
+              (value) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setStatusFilter(value)}
+                  className={
+                    statusFilter === value
+                      ? "bg-indigo-600 rounded-full px-3 py-1 text-xs font-medium text-white"
+                      : "bg-card text-muted-foreground hover:text-foreground rounded-full border px-3 py-1 text-xs font-medium"
+                  }
+                >
+                  {value === "ALL"
+                    ? "All"
+                    : value === "NO_PLAN"
+                      ? "No plan"
+                      : value.replace("_", " ")}
+                </button>
+              ),
+            )}
+            <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+              {visibleOrganizations.length} of {organizations.length} organization
+              {organizations.length === 1 ? "" : "s"}
+            </span>
+          </div>
+        </section>
+      ) : null}
+
       {organizations.length === 0 ? (
         <p className="text-muted-foreground bg-card rounded-2xl border px-4 py-10 text-center text-sm">
           No organizations yet. Create the first customer organization above.
         </p>
+      ) : visibleOrganizations.length === 0 ? (
+        <div className="bg-card flex flex-col items-center gap-3 rounded-2xl border px-4 py-10 text-center">
+          <p className="text-muted-foreground text-sm">
+            No organizations match this search and filters.
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={clearFilters}>
+            <X className="size-4" />
+            Clear filters
+          </Button>
+        </div>
       ) : (
-        organizations.map((organization) => {
+        visibleOrganizations.map((organization) => {
           const draft = workspaceDrafts[organization.id] ?? { name: "", ownerUserId: "" };
           const error = workspaceErrors[organization.id];
           return (
             <section
               key={organization.id}
-              className="bg-card overflow-hidden rounded-2xl border"
+              // No overflow-hidden: the owner combobox dropdown must
+              // escape the card bottom. Header band rounds its own top.
+              className="bg-card rounded-2xl border"
               aria-label={`Organization ${organization.name}`}
             >
               {/* Organization header — the customer. Workspaces nest below. */}
-              <div className="bg-muted/30 flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-4 sm:px-5">
+              <div className="bg-muted/30 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-t-2xl border-b px-4 py-4 sm:px-5">
                 <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-300">
                   <Building2 className="size-5" />
                 </span>
@@ -363,7 +521,9 @@ export function OrganizationsManager({
                       className="bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300 rounded-full px-2 py-0.5 text-xs font-medium"
                       title="Manage subscription"
                     >
-                      {organization.planLabel ?? "No plan assigned"}
+                      {organization.planName
+                        ? `${organization.planName} · ${organization.planStatus}`
+                        : "No plan assigned"}
                     </Link>
                   </div>
                   <h3 className="mt-0.5 truncate text-base font-semibold">{organization.name}</h3>
@@ -468,27 +628,25 @@ export function OrganizationsManager({
                   </div>
                   <div className="min-w-56 flex-1">
                     <Label htmlFor={`ws-owner-${organization.id}`}>Owner</Label>
-                    <select
+                    <SearchableSelect
                       id={`ws-owner-${organization.id}`}
-                      className="border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm"
+                      className="mt-1.5"
                       value={draft.ownerUserId}
-                      onChange={(e) =>
+                      onChange={(ownerUserId) =>
                         setWorkspaceDrafts((prev) => ({
                           ...prev,
-                          [organization.id]: { ...draft, ownerUserId: e.target.value },
+                          [organization.id]: { ...draft, ownerUserId },
                         }))
                       }
-                      required
-                    >
-                      <option value="" disabled>
-                        Choose the workspace owner…
-                      </option>
-                      {owners.map((owner) => (
-                        <option key={owner.id} value={owner.id}>
-                          {owner.name} ({owner.email})
-                        </option>
-                      ))}
-                    </select>
+                      options={owners.map((owner) => ({
+                        value: owner.id,
+                        label: owner.name,
+                        sublabel: owner.email,
+                      }))}
+                      placeholder="Choose the workspace owner…"
+                      searchPlaceholder="Search by name or email…"
+                      emptyText="No users match."
+                    />
                   </div>
                   <Button
                     type="submit"

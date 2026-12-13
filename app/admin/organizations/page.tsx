@@ -18,12 +18,12 @@ export default async function AdminOrganizationsPage() {
     platformProvisioningService.listUsers(),
     platformPlansService.listSubscriptions(),
   ]);
-  const planLabelByOrg = new Map(
+  const planByOrg = new Map(
     subscriptionRows.map((row) => [
       row.organization.id,
       row.subscription
-        ? `${row.subscription.plan.name} · ${row.subscription.status}`
-        : null,
+        ? { planName: row.subscription.plan.name, planStatus: row.subscription.status }
+        : { planName: null, planStatus: null },
     ]),
   );
 
@@ -46,7 +46,8 @@ export default async function AdminOrganizationsPage() {
           workspaceCount: organization.workspaceCount,
           memberCount: organization.memberCount,
           currentAdminIsMember: organization.currentAdminIsMember,
-          planLabel: planLabelByOrg.get(organization.id) ?? null,
+          planName: planByOrg.get(organization.id)?.planName ?? null,
+          planStatus: planByOrg.get(organization.id)?.planStatus ?? null,
           workspaces: organization.workspaces,
         }))}
         deletedOrganizations={deletedOrganizations.map((organization) => ({

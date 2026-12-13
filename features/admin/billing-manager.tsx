@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import { adminFetch, formatNpr } from "@/features/admin/plan-format";
 
 export interface AdminInvoiceRow {
@@ -128,6 +129,10 @@ export function BillingManager({
 
   async function createInvoice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!createDraft.organizationId) {
+      setError("Choose the organization.");
+      return;
+    }
     await run(
       "create-invoice",
       () =>
@@ -262,21 +267,18 @@ export function BillingManager({
             <div className="flex flex-wrap items-end gap-3">
               <div className="min-w-56 flex-1">
                 <Label htmlFor="invoice-org">Organization</Label>
-                <select
+                <SearchableSelect
                   id="invoice-org"
-                  className={selectClass}
+                  className="mt-1.5"
                   value={createDraft.organizationId}
-                  onChange={(e) =>
-                    setCreateDraft({ ...createDraft, organizationId: e.target.value })
+                  onChange={(organizationId) =>
+                    setCreateDraft({ ...createDraft, organizationId })
                   }
-                  required
-                >
-                  {organizations.map((org) => (
-                    <option key={org.id} value={org.id}>
-                      {org.name}
-                    </option>
-                  ))}
-                </select>
+                  options={organizations.map((org) => ({ value: org.id, label: org.name }))}
+                  placeholder="Choose the organization…"
+                  searchPlaceholder="Search organizations…"
+                  emptyText="No organizations match."
+                />
               </div>
               <div className="w-32">
                 <Label htmlFor="invoice-tax">Tax %</Label>
