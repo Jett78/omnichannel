@@ -1,5 +1,6 @@
 import { runInAutomation } from "@/lib/automation-context";
 import {
+  assertConversationReplyAllowed,
   assertNotRestricted,
   assertQuota,
   checkFeature,
@@ -481,6 +482,7 @@ async function runAction(
       try {
         await requireFeature(workspaceId, "ai.autoReply.enabled");
         await assertNotRestricted(workspaceId, "AI auto-reply");
+        await assertConversationReplyAllowed(workspaceId, conversationId);
         await assertQuota(workspaceId, "ai.actions.monthly", 1);
         await assertQuota(workspaceId, "ai.tokens.monthly", 1);
       } catch (error) {

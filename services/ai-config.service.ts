@@ -126,11 +126,10 @@ export const aiConfigService = {
     let warning: string | undefined;
     const newKey = input.apiKey?.trim();
     if (newKey) {
-      // Phase D: ai.byok.enabled gates saving a NEW key. An existing
-      // saved config keeps working, and provider/model edits without
-      // a key change stay allowed — Starter customers already using
-      // their own key are only stopped at the next key change, with
-      // the plan message explaining why.
+      // ai.byok.enabled gates saving a NEW key (on for every launch
+      // plan incl. Starter since 2026-12-13; a custom plan could
+      // still turn it off). An existing saved config keeps working,
+      // and provider/model edits without a key change stay allowed.
       await requireFeature(workspaceId, "ai.byok.enabled");
       const check = await checkApiKey(baseUrl, newKey);
       if (!check.ok && check.rejected) {

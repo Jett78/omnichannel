@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 
 import { fireAutomationEvent } from "@/lib/automation-hook";
-import { assertSubscriptionAllowsSending } from "@/lib/entitlement-enforcement";
+import {
+  assertConversationReplyAllowed,
+  assertSubscriptionAllowsSending,
+} from "@/lib/entitlement-enforcement";
 import { notificationService } from "@/services/notification.service";
 import { AppError } from "@/lib/errors";
 import { getQueues } from "@/lib/queue";
@@ -515,6 +518,10 @@ export const messagingService = {
       where: { id: conversationId, workspaceId },
     });
     if (!conversation) throw AppError.notFound("Conversation not found");
+    // Conversations/month: replies in already-counted conversations
+    // always work; a newly-active conversation beyond the limit
+    // blocks in SOFT/HARD. Inbound is never gated.
+    await assertConversationReplyAllowed(workspaceId, conversationId);
     const channel = await prisma.channel.findUnique({
       where: { id: conversation.channelId },
       select: { provider: true },
@@ -637,6 +644,7 @@ export const messagingService = {
       where: { id: conversationId, workspaceId },
     });
     if (!conversation) throw AppError.notFound("Conversation not found");
+    await assertConversationReplyAllowed(workspaceId, conversationId);
     const channel = await prisma.channel.findUnique({
       where: { id: conversation.channelId },
     });
@@ -784,6 +792,7 @@ export const messagingService = {
     if (message.status !== "FAILED") {
       throw AppError.badRequest("Only failed messages can be retried");
     }
+    await assertConversationReplyAllowed(workspaceId, conversationId);
     const updated = await prisma.message.update({
       where: { id: messageId },
       data: { status: "QUEUED" },

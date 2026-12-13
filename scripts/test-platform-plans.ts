@@ -138,11 +138,12 @@ async function main(): Promise<void> {
     scale ? `${scale.status} isPublic=${scale.isPublic}` : "absent",
   );
   check(
-    "starter YEAR price 24000 compare-at 30000, seats 2, channels 3",
+    "starter YEAR price 24000 compare-at 30000, seats 2, channels 3, BYOK on",
     starter?.prices.find((p: any) => p.interval === "YEAR")?.amount === 24000 &&
       starter?.prices.find((p: any) => p.interval === "YEAR")?.compareAtAmount === 30000 &&
       starter?.entitlements["members.max"] === 2 &&
-      starter?.entitlements["channels.max"] === 3,
+      starter?.entitlements["channels.max"] === 3 &&
+      starter?.entitlements["ai.byok.enabled"] === true,
     JSON.stringify(starter?.prices),
   );
   check(
@@ -150,6 +151,28 @@ async function main(): Promise<void> {
     pro?.prices.find((p: any) => p.interval === "MONTH")?.amount === 3333 &&
       pro?.entitlements["ai.byok.enabled"] === true &&
       pro?.entitlements["ai.storeGrounding.enabled"] === false,
+  );
+  check(
+    "conversations/month: starter 500, pro 2500, growth unlimited",
+    starter?.entitlements["conversations.monthly.max"] === 500 &&
+      pro?.entitlements["conversations.monthly.max"] === 2500 &&
+      growth?.entitlements["conversations.monthly.max"] === null,
+    JSON.stringify({
+      starter: starter?.entitlements["conversations.monthly.max"],
+      pro: pro?.entitlements["conversations.monthly.max"],
+      growth: growth?.entitlements["conversations.monthly.max"],
+    }),
+  );
+  check(
+    "perks: 24/7 support all plans; priority support + onboarding program growth-only",
+    starter?.entitlements["support.24x7.enabled"] === true &&
+      pro?.entitlements["support.24x7.enabled"] === true &&
+      growth?.entitlements["support.24x7.enabled"] === true &&
+      growth?.entitlements["support.priority.enabled"] === true &&
+      growth?.entitlements["onboarding.program.enabled"] === true &&
+      starter?.entitlements["support.priority.enabled"] === false &&
+      starter?.entitlements["onboarding.program.enabled"] === false &&
+      pro?.entitlements["onboarding.program.enabled"] === false,
   );
   check(
     "internal not public, seats unlimited",

@@ -173,6 +173,11 @@ export interface OrganizationUsage {
   channelsCounted: number;
   workspaces: number;
   teams: number;
+  /**
+   * Distinct conversations with non-system message activity in the
+   * current Asia/Kathmandu calendar month, across the org.
+   */
+  conversationsThisMonth: number;
   /** AiUsageLog rows in the current calendar month (UTC). */
   aiActionsThisMonth: number;
   /** Input+output tokens this calendar month (metered rows only). */
@@ -185,6 +190,43 @@ export interface OrganizationUsage {
   webhooks: number;
   /** Usage keyed by entitlement key, for limit comparison in UI. */
   byKey: Partial<Record<EntitlementKey, number>>;
+}
+
+/** Kathmandu is UTC+05:45 year-round (no DST). */
+const KATHMANDU_OFFSET_MS = (5 * 60 + 45) * 60 * 1000;
+
+/** UTC instant of the current Asia/Kathmandu calendar month start. */
+export function kathmanduMonthStart(now: Date = new Date()): Date {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kathmandu",
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(now);
+  const get = (type: string) =>
+    Number(parts.find((p) => p.type === type)?.value ?? "0");
+  return new Date(Date.UTC(get("year"), get("month") - 1, 1) - KATHMANDU_OFFSET_MS);
+}
+
+/**
+ * Distinct conversations with any non-system message activity since
+ * `since`, across the given workspaces. One aggregate query — never
+ * loads message rows.
+ */
+export async function countActiveConversations(
+  workspaceIds: string[],
+  since: Date,
+  client: EntitlementDbClient = prisma,
+): Promise<number> {
+  if (workspaceIds.length === 0) return 0;
+  const rows = await client.$queryRaw<{ count: bigint }[]>`
+    SELECT count(DISTINCT m."conversationId") AS count
+    FROM "Message" m
+    JOIN "Conversation" c ON c.id = m."conversationId"
+    WHERE c."workspaceId" = ANY(${workspaceIds})
+      AND m.type NOT IN ('SYSTEM', 'PRIVATE_NOTE')
+      AND m."createdAt" >= ${since}
+  `;
+  return Number(rows[0]?.count ?? 0);
 }
 
 export async function getOrganizationUsage(
@@ -209,6 +251,7 @@ export async function getOrganizationUsage(
     channelsTotal,
     channelsCounted,
     teams,
+    conversationsThisMonth,
     aiActionsThisMonth,
     aiTokens,
     knowledgeEntries,
@@ -231,6 +274,7 @@ export async function getOrganizationUsage(
       where: { ...inOrg, provider: { not: "MOCK" }, status: { not: "DISCONNECTED" } },
     }),
     client.team.count({ where: inOrg }),
+    countActiveConversations(workspaceIds, kathmanduMonthStart(), client),
     client.aiUsageLog.count({ where: { ...inOrg, createdAt: { gte: monthStart } } }),
     client.aiUsageLog.aggregate({
       where: { ...inOrg, createdAt: { gte: monthStart } },
@@ -252,6 +296,7 @@ export async function getOrganizationUsage(
     channelsCounted,
     workspaces: workspaceIds.length,
     teams,
+    conversationsThisMonth,
     aiActionsThisMonth,
     aiTokensThisMonth:
       (aiTokens._sum.inputTokens ?? 0) + (aiTokens._sum.outputTokens ?? 0),
@@ -267,6 +312,7 @@ export async function getOrganizationUsage(
     "channels.max": usage.channelsCounted,
     "workspaces.max": usage.workspaces,
     "teams.max": usage.teams,
+    "conversations.monthly.max": usage.conversationsThisMonth,
     "ai.actions.monthly": usage.aiActionsThisMonth,
     "ai.tokens.monthly": usage.aiTokensThisMonth,
     "knowledge.entries.max": usage.knowledgeEntries,

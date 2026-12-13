@@ -1,7 +1,9 @@
 import {
   ENTITLEMENT_REGISTRY,
+  countActiveConversations,
   getEffectiveEntitlements,
   getOrganizationUsage,
+  kathmanduMonthStart,
   type EffectiveEntitlements,
   type EntitlementDbClient,
   type EntitlementKey,
@@ -377,6 +379,62 @@ export async function assertSubscriptionAllowsSending(
   workspaceId: string,
 ): Promise<void> {
   return assertNotRestricted(workspaceId, "sending messages");
+}
+
+/**
+ * Conversations/month gate for outbound replies (Jeet, 2026-12-13).
+ * Counts distinct conversations with non-system message activity in
+ * the current Asia/Kathmandu calendar month across the org.
+ * Inbound is NEVER gated. A reply inside a conversation already
+ * counted this month always works; only a reply that would make a
+ * NEW conversation active beyond the limit blocks (SOFT/HARD;
+ * SHADOW logs only). Check-then-send race accepted, like AI quota.
+ */
+export async function assertConversationReplyAllowed(
+  workspaceId: string,
+  conversationId: string,
+): Promise<void> {
+  const resolved = await resolveWorkspaceEntitlements(workspaceId);
+  assertWorkspaceAvailable(resolved);
+  const limit = resolved.effective.values["conversations.monthly.max"];
+  if (typeof limit !== "number") return; // unlimited
+  const monthStart = kathmanduMonthStart();
+  const alreadyCounted = await prisma.message.findFirst({
+    where: {
+      conversationId,
+      type: { notIn: ["SYSTEM", "PRIVATE_NOTE"] },
+      createdAt: { gte: monthStart },
+    },
+    select: { id: true },
+  });
+  if (alreadyCounted) return;
+  const workspaces = await prisma.workspace.findMany({
+    where: { organizationId: resolved.organizationId },
+    select: { id: true },
+  });
+  const usage = await countActiveConversations(
+    workspaces.map((w) => w.id),
+    monthStart,
+  );
+  if (usage < limit) return;
+  if (resolved.mode === "SHADOW") {
+    logShadowViolation({
+      organizationId: resolved.organizationId,
+      workspaceId,
+      key: "conversations.monthly.max",
+      usage,
+      limit,
+    });
+    return;
+  }
+  throw new AppError(
+    `Your ${planName(resolved.effective)} includes ${limit.toLocaleString("en-US")} conversations per month ` +
+      `and ${usage.toLocaleString("en-US")} are already active this month. ` +
+      `Incoming messages are still being captured, and replies in this month's conversations still work — ` +
+      `contact Nepal Tech to upgrade for more conversations.`,
+    "PLAN_LIMIT_EXCEEDED",
+    403,
+  );
 }
 
 /**

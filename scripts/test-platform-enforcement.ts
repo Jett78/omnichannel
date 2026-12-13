@@ -22,6 +22,11 @@
  *    read-only → SUSPENDED; non-admin lifecycle API → 404;
  *  - history retention: 100-day-old conversation hidden on Starter
  *    HARD (90d), visible in SHADOW;
+ *  - conversations/month (override limit 1, SOFT): usage counts
+ *    distinct active conversations; reply in counted conversation
+ *    allowed; reply reviving an old conversation blocked; inbound
+ *    never blocked and its conversation becomes replyable; SHADOW
+ *    allows the blocked reply;
  *  - metering columns exist and round-trip; pre-Phase-D rows null.
  *
  * Probe rows use unique names/emails per run and are cleaned up.
@@ -283,6 +288,25 @@ async function main(): Promise<void> {
     chShadow.json?.channel?.externalAccountId ?? chShadow.json?.externalAccountId;
   if (shadowToken) websiteTokens.push(shadowToken);
 
+  // ── BYOK on Starter under SOFT ─────────────────────────────────────
+  await setMode(superadmin.cookie, a.subscription.id, "SOFT");
+  const byok = await request(
+    "PUT",
+    `/api/workspaces/${a.workspace.id}/ai-config`,
+    ownerA.cookie,
+    {
+      provider: "custom",
+      model: "probe-model",
+      baseUrl: "https://example.com/v1",
+      apiKey: "probe-byok-key",
+    },
+  );
+  check(
+    "SOFT Starter can save own AI key (BYOK enabled on Starter)",
+    byok.status === 200 && byok.json?.config?.hasKey === true,
+    `got ${byok.status}: ${byok.text.slice(0, 200)}`,
+  );
+
   // ── AI quota 0 on HARD: assistant + ai_reply blocked ───────────────
   await request("POST", "/api/admin/overrides", superadmin.cookie, {
     organizationId: a.organization.id,
@@ -403,6 +427,91 @@ async function main(): Promise<void> {
   check(
     "SHADOW retention does not filter (old conversation visible)",
     shadowIds.includes(oldConversation.id),
+  );
+
+  // ── Conversations/month limit (override 1, SOFT) ───────────────────
+  await request("POST", "/api/admin/overrides", superadmin.cookie, {
+    organizationId: a.organization.id,
+    key: "conversations.monthly.max",
+    value: 1,
+    reason: "Probe: one conversation per month",
+  });
+  await setMode(superadmin.cookie, a.subscription.id, "SOFT");
+  const usageRes = await request("GET", "/api/admin/usage", superadmin.cookie);
+  const usageRow = (usageRes.json?.rows ?? usageRes.json?.organizations ?? usageRes.json ?? [])
+    .find?.((r: any) => r.organization?.id === a.organization.id);
+  check(
+    "usage counts 1 distinct active conversation this month (old one excluded)",
+    usageRow?.usage?.byKey?.["conversations.monthly.max"] === 1 &&
+      usageRow?.usage?.conversationsThisMonth === 1,
+    JSON.stringify(usageRow?.usage?.byKey ?? usageRes.text.slice(0, 200)),
+  );
+  const replyCounted = await request(
+    "POST",
+    `/api/workspaces/${a.workspace.id}/conversations/${conversation.id}/messages`,
+    ownerA.cookie,
+    { content: "Reply inside counted conversation" },
+  );
+  check(
+    "SOFT reply in already-counted conversation → allowed at limit",
+    replyCounted.status === 200 || replyCounted.status === 201,
+    `got ${replyCounted.status}: ${replyCounted.text.slice(0, 160)}`,
+  );
+  const replyOld = await request(
+    "POST",
+    `/api/workspaces/${a.workspace.id}/conversations/${oldConversation.id}/messages`,
+    ownerA.cookie,
+    { content: "Reviving old conversation" },
+  );
+  check(
+    "SOFT reply reviving old conversation beyond limit → 403 PLAN_LIMIT_EXCEEDED",
+    replyOld.status === 403 && replyOld.json?.error?.code === "PLAN_LIMIT_EXCEEDED",
+    `got ${replyOld.status}: ${replyOld.text.slice(0, 200)}`,
+  );
+  const start2 = await request("POST", `/api/widget/${widgetToken}/conversations`, undefined, {
+    name: "Probe Visitor Two",
+  });
+  const visitor2Token = start2.json?.visitorToken ?? start2.json?.token;
+  const inboundNew = await request(
+    "POST",
+    `/api/widget/${widgetToken}/messages`,
+    undefined,
+    { content: "New customer, first message" },
+    { "x-visitor-token": visitor2Token },
+  );
+  check(
+    "inbound never blocked at conversation limit → captured",
+    inboundNew.status === 201,
+    `got ${inboundNew.status}: ${inboundNew.text.slice(0, 160)}`,
+  );
+  const newConversation = await prisma.conversation.findFirst({
+    where: { workspaceId: a.workspace.id, id: { notIn: [conversation.id, oldConversation.id] } },
+    orderBy: { createdAt: "desc" },
+  });
+  const replyNew = newConversation
+    ? await request(
+        "POST",
+        `/api/workspaces/${a.workspace.id}/conversations/${newConversation.id}/messages`,
+        ownerA.cookie,
+        { content: "Welcome! Replying to your first message" },
+      )
+    : null;
+  check(
+    "reply to inbound-counted conversation → allowed (customer-initiated)",
+    Boolean(replyNew && (replyNew.status === 200 || replyNew.status === 201)),
+    `got ${replyNew?.status}: ${replyNew?.text.slice(0, 160)}`,
+  );
+  await setMode(superadmin.cookie, a.subscription.id, "SHADOW");
+  const replyOldShadow = await request(
+    "POST",
+    `/api/workspaces/${a.workspace.id}/conversations/${oldConversation.id}/messages`,
+    ownerA.cookie,
+    { content: "Reviving old conversation in shadow" },
+  );
+  check(
+    "SHADOW reply beyond conversation limit → allowed (log only)",
+    replyOldShadow.status === 200 || replyOldShadow.status === 201,
+    `got ${replyOldShadow.status}: ${replyOldShadow.text.slice(0, 160)}`,
   );
 
   // ── Lifecycle ──────────────────────────────────────────────────────

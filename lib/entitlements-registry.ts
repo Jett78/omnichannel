@@ -60,6 +60,13 @@ export const ENTITLEMENT_REGISTRY = {
     description: "Teams across all workspaces.",
     default: 0,
   },
+  "conversations.monthly.max": {
+    kind: "quantity",
+    label: "Conversations / month",
+    description:
+      "Distinct conversations with message activity per calendar month (Asia/Kathmandu). Inbound is never blocked; replies in already-counted conversations always work.",
+    default: null,
+  },
   "ai.actions.monthly": {
     kind: "quantity",
     label: "AI actions / month",
@@ -168,6 +175,24 @@ export const ENTITLEMENT_REGISTRY = {
     kind: "feature",
     label: "Data export",
     description: "Export conversations and contacts.",
+    default: false,
+  },
+  "support.priority.enabled": {
+    kind: "feature",
+    label: "Priority support",
+    description: "Priority support from Nepal Tech.",
+    default: false,
+  },
+  "support.24x7.enabled": {
+    kind: "feature",
+    label: "24/7 support",
+    description: "Round-the-clock support from Nepal Tech.",
+    default: false,
+  },
+  "onboarding.program.enabled": {
+    kind: "feature",
+    label: "Onboarding program",
+    description: "Guided onboarding program with Nepal Tech.",
     default: false,
   },
 } as const satisfies Record<string, EntitlementDefinition>;

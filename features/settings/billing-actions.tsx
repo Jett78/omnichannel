@@ -125,7 +125,8 @@ export function UpgradeRequestForm({
       </div>
       <p className="text-muted-foreground text-xs">
         No online payment yet — we&apos;ll send you an invoice, and the new plan activates
-        when payment is recorded.
+        when payment is recorded. WhatsApp/Meta messaging fees are not included in plan
+        prices and are billed by Meta directly.
       </p>
       {error ? <p className="text-destructive text-sm">{error}</p> : null}
     </form>
