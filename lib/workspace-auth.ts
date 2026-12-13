@@ -1,6 +1,10 @@
 import { AppError } from "@/lib/errors";
 import { hasPermission, type Permission } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
+import {
+  workspaceAvailabilitySelect,
+  workspaceUnavailableReason,
+} from "@/lib/workspace-availability";
 import type { Role, WorkspaceMember } from "@/generated/prisma/client";
 
 /**
@@ -15,11 +19,12 @@ export async function requireWorkspaceMembership(
 ): Promise<WorkspaceMember> {
   const member = await prisma.workspaceMember.findUnique({
     where: { workspaceId_userId: { workspaceId, userId } },
-    include: { workspace: { select: { organization: { select: { deletedAt: true } } } } },
+    include: { workspace: { select: workspaceAvailabilitySelect } },
   });
-  // Soft-deleted organization: membership rows are kept for restore,
-  // but access is cut — same 404 as a non-member, so nothing leaks.
-  if (!member || member.workspace.organization.deletedAt) {
+  // Unavailable workspace (soft-deleted organization or suspended
+  // workspace): membership rows are kept for restore/resume, but
+  // access is cut — same 404 as a non-member, so nothing leaks.
+  if (!member || workspaceUnavailableReason(member.workspace)) {
     // Not-found (not forbidden) so non-members cannot probe workspace ids.
     throw AppError.notFound("Workspace not found");
   }

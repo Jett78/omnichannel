@@ -444,6 +444,41 @@ export const deleteOrganizationSchema = z.object({
 });
 export type DeleteOrganizationInput = z.infer<typeof deleteOrganizationSchema>;
 
+/**
+ * Admin workspace edit: name, slug (same rules as create — lowercase
+ * letters, numbers, hyphens) and/or owner. At least one field; the
+ * service validates slug uniqueness and owner existence.
+ */
+export const adminUpdateWorkspaceSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, "Workspace name must be at least 2 characters")
+      .max(80)
+      .optional(),
+    slug: z
+      .string()
+      .trim()
+      .min(2, "Slug must be at least 2 characters")
+      .max(50)
+      .regex(/^[a-z0-9-]+$/, "Slug may only contain lowercase letters, numbers and hyphens")
+      .optional(),
+    ownerUserId: z.string().min(1, "Choose a workspace owner").optional(),
+  })
+  .refine(
+    (input) =>
+      input.name !== undefined || input.slug !== undefined || input.ownerUserId !== undefined,
+    { message: "Nothing to update" },
+  );
+export type AdminUpdateWorkspaceInput = z.infer<typeof adminUpdateWorkspaceSchema>;
+
+/** Workspace suspension: optional internal reason, shown in admin. */
+export const suspendWorkspaceSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+});
+export type SuspendWorkspaceInput = z.infer<typeof suspendWorkspaceSchema>;
+
 // ─── Plans & subscriptions (Phase C, shadow mode) ─────────────────────────
 
 /** Entitlement value: number = limit, null = unlimited, boolean = feature. */

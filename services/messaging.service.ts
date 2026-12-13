@@ -8,6 +8,7 @@ import { getQueues } from "@/lib/queue";
 import { emitToWorkspace, emitToWorkspaceAndConversation } from "@/lib/realtime";
 import { prisma } from "@/lib/prisma";
 import { requireWorkspacePermission } from "@/lib/workspace-auth";
+import { workspaceUnavailableReason } from "@/lib/workspace-availability";
 import { MetaGraphError } from "@/integrations/meta/meta-graph-client";
 import { getProvider } from "@/integrations/registry";
 import type { ChannelContext } from "@/integrations/types";
@@ -859,15 +860,21 @@ export const messagingService = {
       return { status: "FAILED" };
     };
 
-    // Soft-deleted organization: queued sends are not delivered.
-    // Marked FAILED (not retried) — restoring does not resend old
+    // Unavailable workspace (deleted organization / suspended
+    // workspace): queued sends are not delivered. Marked FAILED
+    // (not retried) — restoring/resuming does not resend old
     // messages; the agent sends again if still wanted.
     const workspace = await prisma.workspace.findUnique({
       where: { id: workspaceId },
-      select: { organization: { select: { deletedAt: true } } },
+      select: { suspendedAt: true, organization: { select: { deletedAt: true } } },
     });
-    if (!workspace || workspace.organization.deletedAt) {
-      return markFailed("Organization deleted — message not sent");
+    const unavailable = workspace ? workspaceUnavailableReason(workspace) : null;
+    if (!workspace || unavailable) {
+      return markFailed(
+        unavailable === "workspace_suspended"
+          ? "Workspace suspended — message not sent"
+          : "Organization deleted — message not sent",
+      );
     }
 
     const identity = await prisma.contactIdentity.findFirst({

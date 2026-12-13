@@ -2,6 +2,7 @@ import type { Job } from "bullmq";
 
 import { encryptText } from "@/lib/encryption";
 import { prisma } from "@/lib/prisma";
+import { availableWorkspaceWhere } from "@/lib/workspace-availability";
 import { scheduleTokenRefreshJob } from "@/lib/token-refresh";
 import { GmailApiError } from "@/integrations/gmail/gmail-client";
 import {
@@ -174,23 +175,24 @@ export async function processGmailPollJob(
   job: Job<GmailPollJobData>,
   deps: GmailPollDeps = {},
 ): Promise<void> {
-  // Soft-deleted organizations are not polled. The history cursor is
-  // left untouched, so after a restore the backlog since deletion is
-  // ingested (unless Gmail's history window has expired meanwhile).
+  // Unavailable workspaces (deleted organization / suspended
+  // workspace) are not polled. The history cursor is left untouched,
+  // so after a restore/resume the backlog is ingested (unless
+  // Gmail's history window has expired meanwhile).
   const channels = job.data.channelId
     ? await prisma.channel.findMany({
         where: {
           id: job.data.channelId,
           provider: "GMAIL",
           status: "CONNECTED",
-          workspace: { organization: { deletedAt: null } },
+          workspace: availableWorkspaceWhere,
         },
       })
     : await prisma.channel.findMany({
         where: {
           provider: "GMAIL",
           status: "CONNECTED",
-          workspace: { organization: { deletedAt: null } },
+          workspace: availableWorkspaceWhere,
         },
       });
 

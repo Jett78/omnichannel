@@ -7,16 +7,20 @@ import { sendSetPasswordEmail } from "@/lib/mail";
 import { logPlatformAction, type PlatformAdmin } from "@/lib/platform-admin";
 import { prisma } from "@/lib/prisma";
 import {
+  adminUpdateWorkspaceSchema,
   createAdminUserSchema,
   createOrganizationSchema,
   createOrganizationWorkspaceSchema,
   deleteOrganizationSchema,
   onboardCustomerSchema,
+  suspendWorkspaceSchema,
+  type AdminUpdateWorkspaceInput,
   type CreateAdminUserInput,
   type CreateOrganizationInput,
   type CreateOrganizationWorkspaceInput,
   type DeleteOrganizationInput,
   type OnboardCustomerInput,
+  type SuspendWorkspaceInput,
 } from "@/lib/validations";
 import { slugify, uniqueOrganizationSlug, workspaceService } from "@/services/workspace.service";
 
@@ -86,6 +90,15 @@ export const platformProvisioningService = {
             name: true,
             slug: true,
             createdAt: true,
+            suspendedAt: true,
+            suspendedByEmail: true,
+            suspensionReason: true,
+            members: {
+              where: { role: "OWNER" },
+              select: { user: { select: { id: true, email: true, name: true } } },
+              orderBy: { createdAt: "asc" },
+              take: 1,
+            },
             _count: { select: { members: true, channels: true } },
           },
           orderBy: { createdAt: "asc" },
@@ -129,6 +142,10 @@ export const platformProvisioningService = {
         name: workspace.name,
         slug: workspace.slug,
         createdAt: workspace.createdAt,
+        suspendedAt: workspace.suspendedAt,
+        suspendedByEmail: workspace.suspendedByEmail,
+        suspensionReason: workspace.suspensionReason,
+        owner: workspace.members[0]?.user ?? null,
         memberCount: workspace._count.members,
         channelCount: workspace._count.channels,
       })),
@@ -447,6 +464,228 @@ export const platformProvisioningService = {
     };
   },
 
+  /**
+   * Edit a workspace from the admin console: name, slug and/or owner.
+   * Slug rules match create (lowercase/hyphens, globally unique);
+   * changing it breaks widget embeds/links using the old slug — the
+   * dialog warns, the service just enforces uniqueness (409 taken).
+   * Owner change: the new owner gets OWNER membership (created or
+   * upgraded) and every previous owner is demoted to ADMIN, in one
+   * transaction, so the workspace always has exactly the chosen
+   * owner. A workspace in a soft-deleted organization is 404 —
+   * restore the organization first.
+   */
+  async updateWorkspace(
+    admin: PlatformAdmin,
+    workspaceId: string,
+    rawInput: AdminUpdateWorkspaceInput,
+  ) {
+    const input = adminUpdateWorkspaceSchema.parse(rawInput);
+    const workspace = await prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        organizationId: true,
+        organization: { select: { name: true, deletedAt: true } },
+        members: {
+          where: { role: "OWNER" },
+          select: { userId: true, user: { select: { email: true } } },
+          orderBy: { createdAt: "asc" },
+        },
+      },
+    });
+    if (!workspace || workspace.organization.deletedAt) {
+      throw AppError.notFound("Workspace not found");
+    }
+
+    if (input.slug !== undefined && input.slug !== workspace.slug) {
+      const taken = await prisma.workspace.findUnique({
+        where: { slug: input.slug },
+        select: { id: true },
+      });
+      if (taken) {
+        throw new AppError(
+          `Slug "${input.slug}" is already used by another workspace`,
+          "SLUG_TAKEN",
+          409,
+        );
+      }
+    }
+
+    let newOwner: { id: string; email: string } | null = null;
+    if (input.ownerUserId !== undefined) {
+      newOwner = await prisma.user.findUnique({
+        where: { id: input.ownerUserId },
+        select: { id: true, email: true },
+      });
+      if (!newOwner) throw AppError.badRequest("The selected owner does not exist");
+    }
+
+    const changedFields: string[] = [];
+    if (input.name !== undefined && input.name !== workspace.name) changedFields.push("name");
+    if (input.slug !== undefined && input.slug !== workspace.slug) changedFields.push("slug");
+    const ownerChanges =
+      newOwner !== null &&
+      !(workspace.members.length === 1 && workspace.members[0]?.userId === newOwner.id);
+    if (ownerChanges) changedFields.push("owner");
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.workspace.update({
+        where: { id: workspace.id },
+        data: {
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.slug !== undefined ? { slug: input.slug } : {}),
+        },
+        select: { id: true, name: true, slug: true, suspendedAt: true },
+      });
+      if (newOwner && ownerChanges) {
+        // Previous owners keep access as ADMIN; the chosen owner is
+        // created or upgraded to OWNER. Order matters not — the
+        // demotion excludes the new owner.
+        await tx.workspaceMember.updateMany({
+          where: {
+            workspaceId: workspace.id,
+            role: "OWNER",
+            userId: { not: newOwner.id },
+          },
+          data: { role: "ADMIN" },
+        });
+        await tx.workspaceMember.upsert({
+          where: { workspaceId_userId: { workspaceId: workspace.id, userId: newOwner.id } },
+          create: { workspaceId: workspace.id, userId: newOwner.id, role: "OWNER" },
+          update: { role: "OWNER" },
+        });
+      }
+      return row;
+    });
+
+    await logPlatformAction(admin, "workspace.updated", {
+      targetType: "workspace",
+      targetId: workspace.id,
+      metadata: {
+        organizationId: workspace.organizationId,
+        organizationName: workspace.organization.name,
+        changedFields,
+        ...(changedFields.includes("name")
+          ? { nameFrom: workspace.name, nameTo: updated.name }
+          : {}),
+        ...(changedFields.includes("slug")
+          ? { slugFrom: workspace.slug, slugTo: updated.slug }
+          : {}),
+        ...(ownerChanges && newOwner
+          ? {
+              ownerFrom: workspace.members.map((member) => member.user.email),
+              ownerTo: newOwner.email,
+            }
+          : {}),
+      },
+    });
+    return { ...updated, owner: newOwner };
+  },
+
+  /**
+   * Suspend a workspace: members lose access immediately, channels
+   * stop processing/sending, automation/AI off — every gate checks
+   * suspendedAt via lib/workspace-availability. Data is kept and
+   * resume restores access exactly. No password (unlike org delete):
+   * suspension is a routine, fully reversible admin action. Usage
+   * counting is unchanged — a suspended workspace's members/channels
+   * still count toward plan limits while its data is retained.
+   * Already suspended → 409; deleted-org workspace → 404.
+   */
+  async suspendWorkspace(
+    admin: PlatformAdmin,
+    workspaceId: string,
+    rawInput: SuspendWorkspaceInput,
+  ) {
+    const input = suspendWorkspaceSchema.parse(rawInput);
+    const workspace = await prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        suspendedAt: true,
+        organizationId: true,
+        organization: { select: { name: true, deletedAt: true } },
+      },
+    });
+    if (!workspace || workspace.organization.deletedAt) {
+      throw AppError.notFound("Workspace not found");
+    }
+    if (workspace.suspendedAt) {
+      throw new AppError(
+        `Workspace "${workspace.name}" is already suspended`,
+        "WORKSPACE_ALREADY_SUSPENDED",
+        409,
+      );
+    }
+    const suspended = await prisma.workspace.update({
+      where: { id: workspace.id },
+      data: {
+        suspendedAt: new Date(),
+        suspendedByEmail: admin.email,
+        suspensionReason: input.reason?.trim() ? input.reason.trim() : null,
+      },
+      select: { id: true, name: true, slug: true, suspendedAt: true },
+    });
+    await logPlatformAction(admin, "workspace.suspended", {
+      targetType: "workspace",
+      targetId: workspace.id,
+      metadata: {
+        name: workspace.name,
+        slug: workspace.slug,
+        organizationId: workspace.organizationId,
+        organizationName: workspace.organization.name,
+        reason: input.reason?.trim() ? input.reason.trim() : null,
+      },
+    });
+    return suspended;
+  },
+
+  /** Resume a suspended workspace. Not suspended → 409. */
+  async resumeWorkspace(admin: PlatformAdmin, workspaceId: string) {
+    const workspace = await prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        suspendedAt: true,
+        organizationId: true,
+        organization: { select: { name: true, deletedAt: true } },
+      },
+    });
+    if (!workspace || workspace.organization.deletedAt) {
+      throw AppError.notFound("Workspace not found");
+    }
+    if (!workspace.suspendedAt) {
+      throw new AppError(
+        `Workspace "${workspace.name}" is not suspended`,
+        "WORKSPACE_NOT_SUSPENDED",
+        409,
+      );
+    }
+    const resumed = await prisma.workspace.update({
+      where: { id: workspace.id },
+      data: { suspendedAt: null, suspendedByEmail: null, suspensionReason: null },
+      select: { id: true, name: true, slug: true, suspendedAt: true },
+    });
+    await logPlatformAction(admin, "workspace.resumed", {
+      targetType: "workspace",
+      targetId: workspace.id,
+      metadata: {
+        name: workspace.name,
+        slug: workspace.slug,
+        organizationId: workspace.organizationId,
+        organizationName: workspace.organization.name,
+      },
+    });
+    return resumed;
+  },
+
   async listWorkspaces() {
     const workspaces = await prisma.workspace.findMany({
       // Workspaces of soft-deleted organizations are hidden with them.
@@ -468,6 +707,9 @@ export const platformProvisioningService = {
       name: workspace.name,
       slug: workspace.slug,
       createdAt: workspace.createdAt,
+      suspendedAt: workspace.suspendedAt,
+      suspendedByEmail: workspace.suspendedByEmail,
+      suspensionReason: workspace.suspensionReason,
       organization: workspace.organization,
       owner: workspace.members[0]?.user ?? null,
       memberCount: workspace._count.members,

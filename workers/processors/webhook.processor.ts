@@ -1,6 +1,7 @@
 import type { Job } from "bullmq";
 
 import { prisma } from "@/lib/prisma";
+import { workspaceUnavailableReason } from "@/lib/workspace-availability";
 import { getProvider } from "@/integrations/registry";
 import { messagingService } from "@/services/messaging.service";
 import type { WebhookJobData } from "@/types/queue";
@@ -100,24 +101,28 @@ export async function processWebhookJob(job: Job<WebhookJobData>): Promise<void>
       return;
     }
 
-    // Soft-deleted organization: the raw event stays recorded, but
-    // nothing is ingested (no contact/conversation/message, no
-    // automation) and delivery receipts are not applied. Restoring
-    // does not replay ignored events.
+    // Unavailable workspace (deleted organization / suspended
+    // workspace): the raw event stays recorded, but nothing is
+    // ingested (no contact/conversation/message, no automation) and
+    // delivery receipts are not applied. Restoring/resuming does
+    // not replay ignored events.
     const workspace = await prisma.workspace.findUnique({
       where: { id: channel.workspaceId },
-      select: { organization: { select: { deletedAt: true } } },
+      select: { suspendedAt: true, organization: { select: { deletedAt: true } } },
     });
-    if (!workspace || workspace.organization.deletedAt) {
+    const unavailable = workspace ? workspaceUnavailableReason(workspace) : null;
+    if (!workspace || unavailable) {
+      const label =
+        unavailable === "workspace_suspended" ? "Workspace suspended" : "Organization deleted";
       await prisma.webhookEvent.update({
         where: { id: event.id },
         data: {
           status: "IGNORED",
           processedAt: new Date(),
-          error: "Organization deleted — inbound not processed",
+          error: `${label} — inbound not processed`,
         },
       });
-      console.warn(`[worker:webhook] event ${event.id} IGNORED — organization deleted`);
+      console.warn(`[worker:webhook] event ${event.id} IGNORED — ${label.toLowerCase()}`);
       return;
     }
 

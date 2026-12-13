@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 
 import { prisma } from "@/lib/prisma";
+import { availableWorkspaceWhere } from "@/lib/workspace-availability";
 import type { Workspace } from "@/generated/prisma/client";
 
 export const ACTIVE_WORKSPACE_COOKIE = "uoi-active-workspace";
@@ -14,21 +15,22 @@ export async function getActiveWorkspace(userId: string): Promise<Workspace | nu
   const cookieStore = await cookies();
   const cookieWorkspaceId = cookieStore.get(ACTIVE_WORKSPACE_COOKIE)?.value;
 
-  // Workspaces of a soft-deleted organization are inaccessible until
-  // the organization is restored — never resolve one as active.
+  // Unavailable workspaces (soft-deleted organization, suspended
+  // workspace) are inaccessible until restored/resumed — never
+  // resolve one as active.
   if (cookieWorkspaceId) {
     const fromCookie = await prisma.workspace.findFirst({
       where: {
         id: cookieWorkspaceId,
         members: { some: { userId } },
-        organization: { deletedAt: null },
+        ...availableWorkspaceWhere,
       },
     });
     if (fromCookie) return fromCookie;
   }
 
   return prisma.workspace.findFirst({
-    where: { members: { some: { userId } }, organization: { deletedAt: null } },
+    where: { members: { some: { userId } }, ...availableWorkspaceWhere },
     orderBy: { createdAt: "asc" },
   });
 }

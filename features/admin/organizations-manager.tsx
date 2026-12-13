@@ -29,6 +29,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/ui/searchable-select";
+import {
+  SuspendedBadge,
+  WorkspaceAdminActions,
+} from "@/features/admin/workspace-admin-actions";
 
 export interface AdminOrganizationRow {
   id: string;
@@ -46,6 +50,10 @@ export interface AdminOrganizationRow {
     id: string;
     name: string;
     slug: string;
+    suspendedAt: string | Date | null;
+    suspendedByEmail: string | null;
+    suspensionReason: string | null;
+    owner: { id: string; name: string; email: string } | null;
     memberCount: number;
     channelCount: number;
   }[];
@@ -701,24 +709,59 @@ export function OrganizationsManager({
                       {organization.workspaces.map((workspace) => (
                         <li
                           key={workspace.id}
-                          className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2.5"
+                          className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2.5 ${
+                            workspace.suspendedAt ? "opacity-60" : ""
+                          }`}
                         >
                           <span className="bg-card text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-lg border">
                             <Layers className="size-4" />
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-medium">
-                              {workspace.name}
+                            <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="truncate text-sm font-medium">
+                                {workspace.name}
+                              </span>
+                              {workspace.suspendedAt ? <SuspendedBadge /> : null}
                             </span>
                             <span className="text-muted-foreground block truncate font-mono text-xs">
                               /{workspace.slug}
                             </span>
+                            {workspace.suspendedAt ? (
+                              <span className="text-muted-foreground block truncate text-xs">
+                                Suspended{" "}
+                                {new Date(workspace.suspendedAt).toLocaleDateString("en-GB", {
+                                  day: "numeric",
+                                  month: "short",
+                                  year: "numeric",
+                                })}
+                                {workspace.suspendedByEmail
+                                  ? ` by ${workspace.suspendedByEmail}`
+                                  : ""}
+                                {workspace.suspensionReason
+                                  ? ` — ${workspace.suspensionReason}`
+                                  : ""}
+                              </span>
+                            ) : null}
                           </span>
                           <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
                             {workspace.memberCount} member
                             {workspace.memberCount === 1 ? "" : "s"} · {workspace.channelCount}{" "}
                             channel{workspace.channelCount === 1 ? "" : "s"}
                           </span>
+                          <WorkspaceAdminActions
+                            workspace={{
+                              id: workspace.id,
+                              name: workspace.name,
+                              slug: workspace.slug,
+                              suspendedAt: workspace.suspendedAt
+                                ? new Date(workspace.suspendedAt).toISOString()
+                                : null,
+                              suspendedByEmail: workspace.suspendedByEmail,
+                              suspensionReason: workspace.suspensionReason,
+                              owner: workspace.owner,
+                            }}
+                            owners={owners}
+                          />
                         </li>
                       ))}
                     </ul>

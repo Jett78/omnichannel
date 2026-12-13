@@ -233,6 +233,15 @@ model Workspace {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
+  // Suspension (superadmin, per workspace): row + all data are kept,
+  // but members lose access and channels stop processing/sending
+  // until resumed — the workspace-scoped twin of Organization
+  // soft delete. suspendedByEmail/suspensionReason snapshot the
+  // actor and optional note for the admin lists.
+  suspendedAt      DateTime?
+  suspendedByEmail String?
+  suspensionReason String?
+
   // Restrict, not Cascade: deleting an organization must never silently
   // delete its workspaces (and every conversation in them).
   organization  Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)

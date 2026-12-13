@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import type { Job } from "bullmq";
 
 import { prisma } from "@/lib/prisma";
+import { workspaceUnavailableReason } from "@/lib/workspace-availability";
 import { validateOutgoingWebhookUrl } from "@/lib/webhook-url";
 import type { OutgoingWebhookJobData } from "@/types/queue";
 
@@ -23,12 +24,14 @@ export async function processOutgoingWebhookJob(job: Job<OutgoingWebhookJobData>
   const webhook = await prisma.outgoingWebhook.findUnique({
     where: { id: webhookId },
     include: {
-      workspace: { select: { organization: { select: { deletedAt: true } } } },
+      workspace: {
+        select: { suspendedAt: true, organization: { select: { deletedAt: true } } },
+      },
     },
   });
   if (!webhook) return; // Deleted since dispatch — nothing to do.
-  // Soft-deleted organization: no deliveries leave the platform.
-  if (webhook.workspace.organization.deletedAt) return;
+  // Unavailable workspace: no deliveries leave the platform.
+  if (workspaceUnavailableReason(webhook.workspace)) return;
   if (!webhook.enabled && event !== "webhook.test") return;
 
   const rawBody = JSON.stringify({

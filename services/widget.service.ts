@@ -4,6 +4,7 @@ import { AppError } from "@/lib/errors";
 import { getEnv } from "@/lib/env";
 import { prisma } from "@/lib/prisma";
 import { getRedis } from "@/lib/redis";
+import { availableWorkspaceWhere } from "@/lib/workspace-availability";
 import { WEBSITE_FILE_PREFIX } from "@/integrations/website/website-provider";
 import { messagingService, MAX_MEDIA_BYTES } from "@/services/messaging.service";
 import { DEFAULT_WIDGET_COLOR } from "@/services/website-channel.service";
@@ -113,9 +114,10 @@ export async function getWidgetChannel(websiteToken: string): Promise<Channel> {
       provider: "WEBSITE",
       externalAccountId: websiteToken,
       status: "CONNECTED",
-      // Soft-deleted organization: widget unavailable, same as a
-      // disconnected channel — visitors learn nothing more.
-      workspace: { organization: { deletedAt: null } },
+      // Unavailable workspace (deleted organization / suspended
+      // workspace): widget unavailable, same as a disconnected
+      // channel — visitors learn nothing more.
+      workspace: availableWorkspaceWhere,
     },
   });
   if (!channel) throw AppError.notFound("This chat widget is not available.");
