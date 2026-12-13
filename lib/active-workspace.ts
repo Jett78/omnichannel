@@ -14,15 +14,21 @@ export async function getActiveWorkspace(userId: string): Promise<Workspace | nu
   const cookieStore = await cookies();
   const cookieWorkspaceId = cookieStore.get(ACTIVE_WORKSPACE_COOKIE)?.value;
 
+  // Workspaces of a soft-deleted organization are inaccessible until
+  // the organization is restored — never resolve one as active.
   if (cookieWorkspaceId) {
     const fromCookie = await prisma.workspace.findFirst({
-      where: { id: cookieWorkspaceId, members: { some: { userId } } },
+      where: {
+        id: cookieWorkspaceId,
+        members: { some: { userId } },
+        organization: { deletedAt: null },
+      },
     });
     if (fromCookie) return fromCookie;
   }
 
   return prisma.workspace.findFirst({
-    where: { members: { some: { userId } } },
+    where: { members: { some: { userId } }, organization: { deletedAt: null } },
     orderBy: { createdAt: "asc" },
   });
 }

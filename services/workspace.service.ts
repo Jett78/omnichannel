@@ -115,7 +115,8 @@ export const workspaceService = {
   /** Workspaces the user belongs to (with their role in each). */
   async listWorkspacesForUser(userId: string) {
     return prisma.workspace.findMany({
-      where: { members: { some: { userId } } },
+      // Soft-deleted organizations' workspaces leave the switcher too.
+      where: { members: { some: { userId } }, organization: { deletedAt: null } },
       include: { members: { where: { userId }, select: { role: true } } },
       orderBy: { createdAt: "asc" },
     });
@@ -406,6 +407,15 @@ export const workspaceService = {
     if (user.email.toLowerCase() !== invitation.email.toLowerCase()) {
       throw AppError.forbidden("This invitation was sent to a different email address");
     }
+    // No joining a workspace whose organization is soft-deleted; the
+    // invitation stays PENDING so it works again after a restore.
+    const workspace = await prisma.workspace.findUnique({
+      where: { id: invitation.workspaceId },
+      select: { organization: { select: { deletedAt: true } } },
+    });
+    if (!workspace || workspace.organization.deletedAt) {
+      throw AppError.badRequest("This invitation is no longer valid");
+    }
     const already = await prisma.workspaceMember.findUnique({
       where: { workspaceId_userId: { workspaceId: invitation.workspaceId, userId } },
     });
@@ -455,6 +465,7 @@ export const workspaceService = {
         email: { equals: user.email, mode: "insensitive" },
         status: "PENDING",
         expiresAt: { gt: new Date() },
+        workspace: { organization: { deletedAt: null } },
       },
       orderBy: { createdAt: "desc" },
       select: {
@@ -483,13 +494,18 @@ export const workspaceService = {
         role: true,
         status: true,
         expiresAt: true,
-        workspace: { select: { name: true } },
+        workspace: {
+          select: { name: true, organization: { select: { deletedAt: true } } },
+        },
         invitedBy: { select: { name: true } },
       },
     });
     if (!invitation) return null;
     return {
-      valid: invitation.status === "PENDING" && invitation.expiresAt > new Date(),
+      valid:
+        invitation.status === "PENDING" &&
+        invitation.expiresAt > new Date() &&
+        !invitation.workspace.organization.deletedAt,
       status: invitation.status,
       email: invitation.email,
       role: invitation.role,

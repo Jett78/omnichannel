@@ -109,7 +109,14 @@ function configOf(channel: Channel): Record<string, unknown> {
 
 export async function getWidgetChannel(websiteToken: string): Promise<Channel> {
   const channel = await prisma.channel.findFirst({
-    where: { provider: "WEBSITE", externalAccountId: websiteToken, status: "CONNECTED" },
+    where: {
+      provider: "WEBSITE",
+      externalAccountId: websiteToken,
+      status: "CONNECTED",
+      // Soft-deleted organization: widget unavailable, same as a
+      // disconnected channel — visitors learn nothing more.
+      workspace: { organization: { deletedAt: null } },
+    },
   });
   if (!channel) throw AppError.notFound("This chat widget is not available.");
   return channel;

@@ -100,6 +100,27 @@ export async function processWebhookJob(job: Job<WebhookJobData>): Promise<void>
       return;
     }
 
+    // Soft-deleted organization: the raw event stays recorded, but
+    // nothing is ingested (no contact/conversation/message, no
+    // automation) and delivery receipts are not applied. Restoring
+    // does not replay ignored events.
+    const workspace = await prisma.workspace.findUnique({
+      where: { id: channel.workspaceId },
+      select: { organization: { select: { deletedAt: true } } },
+    });
+    if (!workspace || workspace.organization.deletedAt) {
+      await prisma.webhookEvent.update({
+        where: { id: event.id },
+        data: {
+          status: "IGNORED",
+          processedAt: new Date(),
+          error: "Organization deleted — inbound not processed",
+        },
+      });
+      console.warn(`[worker:webhook] event ${event.id} IGNORED — organization deleted`);
+      return;
+    }
+
     for (const message of messages) {
       const result = await messagingService.ingestInboundMessage(
         channel.workspaceId,

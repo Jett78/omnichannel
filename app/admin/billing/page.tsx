@@ -22,7 +22,10 @@ export default async function AdminBillingPage() {
     billingService.listInvoices(),
     billingService.listPayments(),
     billingService.listBillingRequests(),
+    // Create-invoice picker: soft-deleted organizations excluded
+    // (their invoice/payment history below stays visible).
     prisma.organization.findMany({
+      where: { deletedAt: null },
       orderBy: { createdAt: "asc" },
       select: { id: true, name: true },
     }),

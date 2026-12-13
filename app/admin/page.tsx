@@ -41,12 +41,23 @@ export default async function AdminOverviewPage() {
   ] = await Promise.all([
     prisma.user.count(),
     prisma.user.count({ where: { isPlatformAdmin: true } }),
-    prisma.workspace.count(),
-    prisma.channel.count(),
-    prisma.channel.count({ where: { status: "CONNECTED" } }),
-    prisma.conversation.count(),
-    prisma.conversation.count({ where: { status: "OPEN" } }),
-    prisma.message.count(),
+    // Current-state counts exclude soft-deleted organizations.
+    prisma.workspace.count({ where: { organization: { deletedAt: null } } }),
+    prisma.channel.count({
+      where: { workspace: { organization: { deletedAt: null } } },
+    }),
+    prisma.channel.count({
+      where: { status: "CONNECTED", workspace: { organization: { deletedAt: null } } },
+    }),
+    prisma.conversation.count({
+      where: { workspace: { organization: { deletedAt: null } } },
+    }),
+    prisma.conversation.count({
+      where: { status: "OPEN", workspace: { organization: { deletedAt: null } } },
+    }),
+    prisma.message.count({
+      where: { conversation: { workspace: { organization: { deletedAt: null } } } },
+    }),
     prisma.platformAuditLog.findMany({
       orderBy: { createdAt: "desc" },
       take: 10,

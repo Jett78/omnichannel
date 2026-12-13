@@ -174,11 +174,25 @@ export async function processGmailPollJob(
   job: Job<GmailPollJobData>,
   deps: GmailPollDeps = {},
 ): Promise<void> {
+  // Soft-deleted organizations are not polled. The history cursor is
+  // left untouched, so after a restore the backlog since deletion is
+  // ingested (unless Gmail's history window has expired meanwhile).
   const channels = job.data.channelId
     ? await prisma.channel.findMany({
-        where: { id: job.data.channelId, provider: "GMAIL", status: "CONNECTED" },
+        where: {
+          id: job.data.channelId,
+          provider: "GMAIL",
+          status: "CONNECTED",
+          workspace: { organization: { deletedAt: null } },
+        },
       })
-    : await prisma.channel.findMany({ where: { provider: "GMAIL", status: "CONNECTED" } });
+    : await prisma.channel.findMany({
+        where: {
+          provider: "GMAIL",
+          status: "CONNECTED",
+          workspace: { organization: { deletedAt: null } },
+        },
+      });
 
   for (const channel of channels) {
     try {

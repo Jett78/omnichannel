@@ -859,6 +859,17 @@ export const messagingService = {
       return { status: "FAILED" };
     };
 
+    // Soft-deleted organization: queued sends are not delivered.
+    // Marked FAILED (not retried) — restoring does not resend old
+    // messages; the agent sends again if still wanted.
+    const workspace = await prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      select: { organization: { select: { deletedAt: true } } },
+    });
+    if (!workspace || workspace.organization.deletedAt) {
+      return markFailed("Organization deleted — message not sent");
+    }
+
     const identity = await prisma.contactIdentity.findFirst({
       where: { channelId: channel.id, contactId: conversation.contactId },
     });

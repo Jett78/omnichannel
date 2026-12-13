@@ -20,8 +20,15 @@ import type { OutgoingWebhookJobData } from "@/types/queue";
  */
 export async function processOutgoingWebhookJob(job: Job<OutgoingWebhookJobData>): Promise<void> {
   const { webhookId, event, payload, deliveryId } = job.data;
-  const webhook = await prisma.outgoingWebhook.findUnique({ where: { id: webhookId } });
+  const webhook = await prisma.outgoingWebhook.findUnique({
+    where: { id: webhookId },
+    include: {
+      workspace: { select: { organization: { select: { deletedAt: true } } } },
+    },
+  });
   if (!webhook) return; // Deleted since dispatch — nothing to do.
+  // Soft-deleted organization: no deliveries leave the platform.
+  if (webhook.workspace.organization.deletedAt) return;
   if (!webhook.enabled && event !== "webhook.test") return;
 
   const rawBody = JSON.stringify({

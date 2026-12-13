@@ -48,6 +48,8 @@ export interface WorkspaceEntitlements {
   organizationId: string;
   mode: EnforcementMode;
   effective: EffectiveEntitlements;
+  /** Soft-deleted organization: restricted in EVERY mode (see below). */
+  organizationDeleted: boolean;
 }
 
 function modeOf(effective: EffectiveEntitlements): EnforcementMode {
@@ -61,7 +63,7 @@ export async function resolveWorkspaceEntitlements(
 ): Promise<WorkspaceEntitlements> {
   const workspace = await client.workspace.findUnique({
     where: { id: workspaceId },
-    select: { organizationId: true },
+    select: { organizationId: true, organization: { select: { deletedAt: true } } },
   });
   if (!workspace) throw AppError.notFound("Workspace not found");
   const effective = await getEffectiveEntitlements(
@@ -74,15 +76,49 @@ export async function resolveWorkspaceEntitlements(
     organizationId: workspace.organizationId,
     mode: modeOf(effective),
     effective,
+    organizationDeleted: workspace.organization.deletedAt !== null,
   };
 }
 
 export async function resolveOrganizationEntitlements(
   organizationId: string,
   client: EntitlementDbClient = prisma,
-): Promise<{ organizationId: string; mode: EnforcementMode; effective: EffectiveEntitlements }> {
-  const effective = await getEffectiveEntitlements(organizationId, undefined, client);
-  return { organizationId, mode: modeOf(effective), effective };
+): Promise<{
+  organizationId: string;
+  mode: EnforcementMode;
+  effective: EffectiveEntitlements;
+  organizationDeleted: boolean;
+}> {
+  const [effective, organization] = await Promise.all([
+    getEffectiveEntitlements(organizationId, undefined, client),
+    client.organization.findUnique({
+      where: { id: organizationId },
+      select: { deletedAt: true },
+    }),
+  ]);
+  return {
+    organizationId,
+    mode: modeOf(effective),
+    effective,
+    organizationDeleted: organization?.deletedAt != null,
+  };
+}
+
+/**
+ * Soft-deleted organization gate. Unlike lifecycle restrictions this
+ * bites in every enforcement mode (SHADOW included): deletion is an
+ * explicit superadmin action, not a billing state. Sends, connects,
+ * invites, AI, automation activation and quota-consuming creates all
+ * stop; data is kept for restore.
+ */
+function assertOrganizationNotDeleted(resolved: { organizationDeleted: boolean }): void {
+  if (resolved.organizationDeleted) {
+    throw new AppError(
+      "This organization has been deleted, so this action is unavailable. Contact Nepal Tech if this is a mistake.",
+      "ORGANIZATION_DELETED",
+      403,
+    );
+  }
 }
 
 /**
@@ -190,6 +226,7 @@ export async function assertQuota(
   client: EntitlementDbClient = prisma,
 ): Promise<void> {
   const resolved = await resolveWorkspaceEntitlements(workspaceId, client);
+  assertOrganizationNotDeleted(resolved);
   const evaluation = await evaluateQuota(resolved, workspaceId, key, increment, client);
   if (!evaluation.allowed && resolved.mode !== "SHADOW") {
     throw quotaError(resolved, key, evaluation);
@@ -204,6 +241,7 @@ export async function assertQuotaForOrganization(
   client: EntitlementDbClient = prisma,
 ): Promise<void> {
   const resolved = await resolveOrganizationEntitlements(organizationId, client);
+  assertOrganizationNotDeleted(resolved);
   const evaluation = await evaluateQuota(resolved, undefined, key, increment, client);
   if (!evaluation.allowed && resolved.mode !== "SHADOW") {
     throw quotaError(resolved, key, evaluation);
@@ -244,6 +282,11 @@ export async function checkFeature(
   key: EntitlementKey,
 ): Promise<FeatureEvaluation> {
   const resolved = await resolveWorkspaceEntitlements(workspaceId);
+  // Deleted organization: degrade like feature-off (no store
+  // grounding, no automation) instead of throwing at read paths.
+  if (resolved.organizationDeleted) {
+    return { allowed: false, enabled: false, mode: resolved.mode };
+  }
   return evaluateFeature(resolved, workspaceId, key);
 }
 
@@ -254,6 +297,7 @@ export async function requireFeature(
   client: EntitlementDbClient = prisma,
 ): Promise<void> {
   const resolved = await resolveWorkspaceEntitlements(workspaceId, client);
+  assertOrganizationNotDeleted(resolved);
   const evaluation = await evaluateFeature(resolved, workspaceId, key);
   if (!evaluation.allowed) {
     const label = ENTITLEMENT_REGISTRY[key].label;
@@ -277,6 +321,7 @@ export async function assertNotRestricted(
   client: EntitlementDbClient = prisma,
 ): Promise<void> {
   const resolved = await resolveWorkspaceEntitlements(workspaceId, client);
+  assertOrganizationNotDeleted(resolved);
   const status = resolved.effective.subscription?.status;
   if (status !== "READ_ONLY" && status !== "SUSPENDED") return;
   if (resolved.mode === "SHADOW") {

@@ -618,6 +618,8 @@ export const automationEngine = {
       // execute at all, and automation.enabled off (SOFT/HARD) stops
       // the engine after a downgrade. SHADOW logs and runs.
       const resolved = await resolveWorkspaceEntitlements(workspaceId);
+      // Soft-deleted organization: automation never executes.
+      if (resolved.organizationDeleted) return;
       if (
         resolved.mode === "HARD" &&
         resolved.effective.subscription?.status === "SUSPENDED"

@@ -208,6 +208,13 @@ model Organization {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // Soft delete (superadmin, password-confirmed): row + all data and
+  // billing history are kept, but members lose workspace access and
+  // channels stop processing/sending until restored. deletedByEmail
+  // snapshots the actor for the Deleted organizations list.
+  deletedAt      DateTime?
+  deletedByEmail String?
+
   workspaces           Workspace[]
   subscriptions        Subscription[]
   entitlementOverrides EntitlementOverride[]

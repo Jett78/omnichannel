@@ -434,6 +434,16 @@ export const setPlatformAdminSchema = z.object({
 });
 export type SetPlatformAdminInput = z.infer<typeof setPlatformAdminSchema>;
 
+/**
+ * Organization soft delete: the acting superadmin re-enters their OWN
+ * account password (verified server-side via Better Auth). No org-name
+ * typing — password only, as specified.
+ */
+export const deleteOrganizationSchema = z.object({
+  password: z.string().min(1, "Enter your password to confirm").max(128),
+});
+export type DeleteOrganizationInput = z.infer<typeof deleteOrganizationSchema>;
+
 // ─── Plans & subscriptions (Phase C, shadow mode) ─────────────────────────
 
 /** Entitlement value: number = limit, null = unlimited, boolean = feature. */

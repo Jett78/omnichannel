@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 
+import { auth } from "@/lib/auth";
 import { getEnv } from "@/lib/env";
 import { AppError } from "@/lib/errors";
 import { sendSetPasswordEmail } from "@/lib/mail";
@@ -9,10 +10,12 @@ import {
   createAdminUserSchema,
   createOrganizationSchema,
   createOrganizationWorkspaceSchema,
+  deleteOrganizationSchema,
   onboardCustomerSchema,
   type CreateAdminUserInput,
   type CreateOrganizationInput,
   type CreateOrganizationWorkspaceInput,
+  type DeleteOrganizationInput,
   type OnboardCustomerInput,
 } from "@/lib/validations";
 import { slugify, uniqueOrganizationSlug, workspaceService } from "@/services/workspace.service";
@@ -35,9 +38,45 @@ import { slugify, uniqueOrganizationSlug, workspaceService } from "@/services/wo
 /** Set-password links live 7 days, like workspace invitations. */
 const SET_PASSWORD_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * Wrong-password throttle for organization deletion. The delete route
+ * verifies the password through Better Auth's server API, which
+ * bypasses Better Auth's HTTP rate limiter, so attempts are capped
+ * here: 5 failures per admin per 15 minutes. In-memory (per instance)
+ * — a speed bump against brute force with a stolen session, not a
+ * distributed limiter; the session + platform-admin flag are still
+ * required before a password can even be tried.
+ */
+const DELETE_PASSWORD_MAX_FAILURES = 5;
+const DELETE_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
+const deletePasswordFailures = new Map<string, number[]>();
+
+function assertDeletePasswordAttemptsAllowed(adminId: string): void {
+  const now = Date.now();
+  const recent = (deletePasswordFailures.get(adminId) ?? []).filter(
+    (at) => now - at < DELETE_PASSWORD_WINDOW_MS,
+  );
+  deletePasswordFailures.set(adminId, recent);
+  if (recent.length >= DELETE_PASSWORD_MAX_FAILURES) {
+    throw new AppError(
+      "Too many incorrect password attempts. Wait 15 minutes and try again.",
+      "TOO_MANY_ATTEMPTS",
+      429,
+    );
+  }
+}
+
+function recordDeletePasswordFailure(adminId: string): void {
+  const recent = deletePasswordFailures.get(adminId) ?? [];
+  recent.push(Date.now());
+  deletePasswordFailures.set(adminId, recent);
+}
+
 export const platformProvisioningService = {
-  async listOrganizations() {
+  async listOrganizations(currentAdminId?: string) {
     const organizations = await prisma.organization.findMany({
+      // Soft-deleted organizations live in their own section below.
+      where: { deletedAt: null },
       // Newest first — a just-created organization lands at the top.
       orderBy: { createdAt: "desc" },
       include: {
@@ -59,11 +98,27 @@ export const platformProvisioningService = {
       _count: { userId: true },
     });
     const membersByWorkspace = new Map(memberCounts.map((row) => [row.workspaceId, row._count.userId]));
+    // Warn before an admin deletes an organization they themselves
+    // belong to (they would lose that workspace access too; the
+    // /admin console is unaffected).
+    const adminWorkspaceIds = currentAdminId
+      ? new Set(
+          (
+            await prisma.workspaceMember.findMany({
+              where: { userId: currentAdminId },
+              select: { workspaceId: true },
+            })
+          ).map((row) => row.workspaceId),
+        )
+      : new Set<string>();
     return organizations.map((organization) => ({
       id: organization.id,
       name: organization.name,
       slug: organization.slug,
       createdAt: organization.createdAt,
+      currentAdminIsMember: organization.workspaces.some((workspace) =>
+        adminWorkspaceIds.has(workspace.id),
+      ),
       workspaceCount: organization.workspaces.length,
       memberCount: organization.workspaces.reduce(
         (total, workspace) => total + (membersByWorkspace.get(workspace.id) ?? 0),
@@ -94,6 +149,132 @@ export const platformProvisioningService = {
     return organization;
   },
 
+  /** Soft-deleted organizations, most recently deleted first. */
+  async listDeletedOrganizations() {
+    const organizations = await prisma.organization.findMany({
+      where: { deletedAt: { not: null } },
+      orderBy: { deletedAt: "desc" },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        createdAt: true,
+        deletedAt: true,
+        deletedByEmail: true,
+        _count: { select: { workspaces: true } },
+      },
+    });
+    return organizations.map((organization) => ({
+      id: organization.id,
+      name: organization.name,
+      slug: organization.slug,
+      createdAt: organization.createdAt,
+      deletedAt: organization.deletedAt,
+      deletedByEmail: organization.deletedByEmail,
+      workspaceCount: organization._count.workspaces,
+    }));
+  },
+
+  /**
+   * Soft-delete an organization (password-confirmed). Data and
+   * billing history are kept; access is cut everywhere deletedAt is
+   * checked (workspace membership, active workspace, enforcement,
+   * webhook/gmail/widget inbound, automation, outbound delivery,
+   * lifecycle/dunning sweeps, admin lists/analytics). Restorable via
+   * restoreOrganization.
+   *
+   * The password is the acting admin's OWN account password, verified
+   * through Better Auth's server API against their session — never a
+   * hand-rolled hash compare. Wrong password deletes nothing.
+   * Already-deleted → 409; unknown id → 404.
+   */
+  async deleteOrganization(
+    admin: PlatformAdmin,
+    organizationId: string,
+    rawInput: DeleteOrganizationInput,
+    requestHeaders: Headers,
+  ) {
+    const input = deleteOrganizationSchema.parse(rawInput);
+    const organization = await prisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { id: true, name: true, slug: true, deletedAt: true },
+    });
+    if (!organization) throw AppError.notFound("Organization not found");
+    if (organization.deletedAt) {
+      throw new AppError(
+        `Organization "${organization.name}" is already deleted`,
+        "ORGANIZATION_ALREADY_DELETED",
+        409,
+      );
+    }
+
+    assertDeletePasswordAttemptsAllowed(admin.id);
+    let passwordOk = false;
+    try {
+      const result = await auth.api.verifyPassword({
+        body: { password: input.password },
+        headers: requestHeaders,
+      });
+      passwordOk = result.status === true;
+    } catch {
+      // Better Auth throws INVALID_PASSWORD (also when the account has
+      // no credential password at all) — same outward answer either way.
+      passwordOk = false;
+    }
+    if (!passwordOk) {
+      recordDeletePasswordFailure(admin.id);
+      throw new AppError(
+        "Incorrect password — the organization was not deleted.",
+        "INVALID_PASSWORD",
+        403,
+      );
+    }
+    deletePasswordFailures.delete(admin.id);
+
+    const deleted = await prisma.organization.update({
+      where: { id: organization.id },
+      data: { deletedAt: new Date(), deletedByEmail: admin.email },
+      select: { id: true, name: true, slug: true, deletedAt: true },
+    });
+    await logPlatformAction(admin, "organization.deleted", {
+      targetType: "organization",
+      targetId: organization.id,
+      metadata: { name: organization.name, slug: organization.slug },
+    });
+    return deleted;
+  },
+
+  /**
+   * Restore a soft-deleted organization: access returns exactly as
+   * before (memberships, channels, subscription untouched). No
+   * password — restore is non-destructive. Not deleted → 409.
+   */
+  async restoreOrganization(admin: PlatformAdmin, organizationId: string) {
+    const organization = await prisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { id: true, name: true, slug: true, deletedAt: true },
+    });
+    if (!organization) throw AppError.notFound("Organization not found");
+    if (!organization.deletedAt) {
+      throw new AppError(
+        `Organization "${organization.name}" is not deleted`,
+        "ORGANIZATION_NOT_DELETED",
+        409,
+      );
+    }
+    const restored = await prisma.organization.update({
+      where: { id: organization.id },
+      data: { deletedAt: null, deletedByEmail: null },
+      select: { id: true, name: true, slug: true },
+    });
+    await logPlatformAction(admin, "organization.restored", {
+      targetType: "organization",
+      targetId: organization.id,
+      metadata: { name: organization.name, slug: organization.slug },
+    });
+    return restored;
+  },
+
   /**
    * Create a workspace under an organization with an existing user as
    * OWNER. Reuses workspaceService.createWorkspace (slug dedupe,
@@ -107,9 +288,13 @@ export const platformProvisioningService = {
     const input = createOrganizationWorkspaceSchema.parse(rawInput);
     const organization = await prisma.organization.findUnique({
       where: { id: organizationId },
-      select: { id: true, name: true },
+      select: { id: true, name: true, deletedAt: true },
     });
-    if (!organization) throw AppError.notFound("Organization not found");
+    // A deleted organization is gone for provisioning purposes —
+    // restore it first.
+    if (!organization || organization.deletedAt) {
+      throw AppError.notFound("Organization not found");
+    }
     const owner = await prisma.user.findUnique({
       where: { id: input.ownerUserId },
       select: { id: true, email: true },
@@ -226,6 +411,8 @@ export const platformProvisioningService = {
 
   async listWorkspaces() {
     const workspaces = await prisma.workspace.findMany({
+      // Workspaces of soft-deleted organizations are hidden with them.
+      where: { organization: { deletedAt: null } },
       orderBy: { createdAt: "asc" },
       include: {
         organization: { select: { id: true, name: true, slug: true } },

@@ -10,10 +10,11 @@ import { platformProvisioningService } from "@/services/platform-provisioning.se
 export default async function AdminOrganizationsPage() {
   await connection();
   // Guard before any query — layout guard alone leaks via streaming.
-  await requirePlatformAdminPage();
+  const admin = await requirePlatformAdminPage();
 
-  const [organizations, users, subscriptionRows] = await Promise.all([
-    platformProvisioningService.listOrganizations(),
+  const [organizations, deletedOrganizations, users, subscriptionRows] = await Promise.all([
+    platformProvisioningService.listOrganizations(admin.id),
+    platformProvisioningService.listDeletedOrganizations(),
     platformProvisioningService.listUsers(),
     platformPlansService.listSubscriptions(),
   ]);
@@ -44,8 +45,22 @@ export default async function AdminOrganizationsPage() {
           }),
           workspaceCount: organization.workspaceCount,
           memberCount: organization.memberCount,
+          currentAdminIsMember: organization.currentAdminIsMember,
           planLabel: planLabelByOrg.get(organization.id) ?? null,
           workspaces: organization.workspaces,
+        }))}
+        deletedOrganizations={deletedOrganizations.map((organization) => ({
+          id: organization.id,
+          name: organization.name,
+          workspaceCount: organization.workspaceCount,
+          deletedLabel: organization.deletedAt
+            ? organization.deletedAt.toLocaleDateString("en-GB", {
+                day: "numeric",
+                month: "short",
+                year: "numeric",
+              })
+            : "",
+          deletedByEmail: organization.deletedByEmail,
         }))}
         owners={users.map((user) => ({ id: user.id, name: user.name, email: user.email }))}
       />

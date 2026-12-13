@@ -15,12 +15,23 @@ export async function requireWorkspaceMembership(
 ): Promise<WorkspaceMember> {
   const member = await prisma.workspaceMember.findUnique({
     where: { workspaceId_userId: { workspaceId, userId } },
+    include: { workspace: { select: { organization: { select: { deletedAt: true } } } } },
   });
-  if (!member) {
+  // Soft-deleted organization: membership rows are kept for restore,
+  // but access is cut — same 404 as a non-member, so nothing leaks.
+  if (!member || member.workspace.organization.deletedAt) {
     // Not-found (not forbidden) so non-members cannot probe workspace ids.
     throw AppError.notFound("Workspace not found");
   }
-  return member;
+  return {
+    id: member.id,
+    workspaceId: member.workspaceId,
+    userId: member.userId,
+    role: member.role,
+    isAvailable: member.isAvailable,
+    createdAt: member.createdAt,
+    updatedAt: member.updatedAt,
+  };
 }
 
 export async function requireWorkspacePermission(

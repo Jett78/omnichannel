@@ -143,7 +143,11 @@ export async function runLifecycleSweep(
   // PAST_DUE on the old plan; overdue invoices get dunning reminders.
   const billing = await runBillingSweep(now);
   const candidates = await prisma.subscription.findMany({
-    where: { status: { in: ["TRIALING", "ACTIVE", "PAST_DUE", "READ_ONLY"] } },
+    where: {
+      status: { in: ["TRIALING", "ACTIVE", "PAST_DUE", "READ_ONLY"] },
+      // Soft-deleted organizations: no transitions, no owner emails.
+      organization: { deletedAt: null },
+    },
     select: {
       id: true,
       organizationId: true,

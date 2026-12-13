@@ -19,6 +19,12 @@ import type { Provider, SubscriptionStatus } from "@/generated/prisma/client";
  * - "Current subscription" = newest non-CANCELLED row per
  *   organization (same rule as lib/entitlements.ts).
  * - Revenue = SUCCEEDED payments only, by paidAt.
+ * - Soft-deleted organizations are excluded from current-state
+ *   metrics (organization count, plan/status breakdown, top
+ *   organizations, open/overdue invoices, attention counts).
+ *   Historical activity (message trend, growth, revenue, AI usage)
+ *   still includes them — it happened; deleting a customer does not
+ *   rewrite platform history.
  */
 
 const TIME_ZONE = "Asia/Kathmandu";
@@ -184,9 +190,10 @@ export const platformAnalyticsService = {
           p.name AS "planName"
         FROM "Subscription" s
         JOIN "Plan" p ON p.id = s."planId"
-        WHERE s.status <> 'CANCELLED'
+        JOIN "Organization" o ON o.id = s."organizationId"
+        WHERE s.status <> 'CANCELLED' AND o."deletedAt" IS NULL
         ORDER BY s."organizationId", s."createdAt" DESC, s.id DESC`,
-      prisma.organization.count(),
+      prisma.organization.count({ where: { deletedAt: null } }),
       prisma.payment.aggregate({
         where: { status: "SUCCEEDED" },
         _sum: { amount: true },
@@ -196,11 +203,13 @@ export const platformAnalyticsService = {
         _sum: { amount: true },
       }),
       prisma.invoice.aggregate({
-        where: { status: "OPEN" },
+        where: { status: "OPEN", organization: { deletedAt: null } },
         _sum: { total: true },
         _count: true,
       }),
-      prisma.invoice.count({ where: { status: "OPEN", dueAt: { lt: now } } }),
+      prisma.invoice.count({
+        where: { status: "OPEN", dueAt: { lt: now }, organization: { deletedAt: null } },
+      }),
       prisma.aiUsageLog.aggregate({
         where: { createdAt: { gte: monthStart } },
         _count: true,
@@ -234,15 +243,21 @@ export const platformAnalyticsService = {
         ) cur ON true
         WHERE m."createdAt" >= ${thirtyDaysAgo}
           AND m.type NOT IN ('SYSTEM', 'PRIVATE_NOTE')
+          AND o."deletedAt" IS NULL
         GROUP BY o.id, o.name, cur."planName"
         ORDER BY messages DESC
         LIMIT 5`,
-      prisma.channel.count({ where: { status: "ERROR" } }),
-      prisma.billingRequest.count({ where: { status: "PENDING" } }),
+      prisma.channel.count({
+        where: { status: "ERROR", workspace: { organization: { deletedAt: null } } },
+      }),
+      prisma.billingRequest.count({
+        where: { status: "PENDING", organization: { deletedAt: null } },
+      }),
       prisma.invitation.count({
         where: {
           status: "PENDING",
           expiresAt: { gt: now, lte: invitationSoonBefore },
+          workspace: { organization: { deletedAt: null } },
         },
       }),
     ]);

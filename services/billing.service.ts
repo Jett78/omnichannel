@@ -1305,6 +1305,8 @@ export async function runBillingSweep(
       status: "ACTIVE",
       pendingPlanId: { not: null },
       currentPeriodEnd: { lt: now },
+      // Soft-deleted organizations: no plan changes, no new invoices.
+      organization: { deletedAt: null },
     },
     include: { organization: { select: { name: true } } },
     orderBy: { createdAt: "asc" },
@@ -1362,6 +1364,8 @@ export async function runBillingSweep(
     where: {
       status: "OPEN",
       dueAt: { lt: now },
+      // Soft-deleted organizations get no dunning reminders.
+      organization: { deletedAt: null },
       OR: [
         { lastReminderAt: null },
         { lastReminderAt: { lt: new Date(now.getTime() - 3 * DAY_MS) } },

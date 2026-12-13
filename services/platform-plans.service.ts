@@ -84,7 +84,9 @@ export const platformPlansService = {
         prices: { orderBy: { interval: "asc" } },
         entitlements: true,
         subscriptions: {
-          where: { status: { not: "CANCELLED" } },
+          // Subscriber count excludes soft-deleted organizations;
+          // the _count history below still includes them (delete guard).
+          where: { status: { not: "CANCELLED" }, organization: { deletedAt: null } },
           select: { id: true },
         },
         _count: {
@@ -283,7 +285,7 @@ export const platformPlansService = {
       }
     });
     const subscriberCount = await prisma.subscription.count({
-      where: { planId, status: { not: "CANCELLED" } },
+      where: { planId, status: { not: "CANCELLED" }, organization: { deletedAt: null } },
     });
     await logPlatformAction(admin, "plan.updated", {
       targetType: "plan",
@@ -387,6 +389,7 @@ export const platformPlansService = {
   async listSubscriptions() {
     const [organizations, subscriptions] = await Promise.all([
       prisma.organization.findMany({
+        where: { deletedAt: null },
         orderBy: { createdAt: "asc" },
         select: { id: true, name: true, slug: true },
       }),
@@ -449,11 +452,13 @@ export const platformPlansService = {
     const [organization, plan] = await Promise.all([
       prisma.organization.findUnique({
         where: { id: input.organizationId },
-        select: { id: true, name: true },
+        select: { id: true, name: true, deletedAt: true },
       }),
       prisma.plan.findUnique({ where: { id: input.planId } }),
     ]);
-    if (!organization) throw AppError.notFound("Organization not found");
+    if (!organization || organization.deletedAt) {
+      throw AppError.notFound("Organization not found");
+    }
     if (!plan) throw AppError.badRequest("Plan does not exist");
     if (plan.status !== "PUBLISHED") {
       throw AppError.badRequest(
@@ -683,6 +688,7 @@ export const platformPlansService = {
    */
   async usageReport() {
     const organizations = await prisma.organization.findMany({
+      where: { deletedAt: null },
       orderBy: { createdAt: "asc" },
       select: { id: true, name: true, slug: true },
     });
@@ -741,9 +747,9 @@ export const platformPlansService = {
   async subscriptionDetail(organizationId: string) {
     const organization = await prisma.organization.findUnique({
       where: { id: organizationId },
-      select: { id: true, name: true, slug: true, createdAt: true },
+      select: { id: true, name: true, slug: true, createdAt: true, deletedAt: true },
     });
-    if (!organization) return null;
+    if (!organization || organization.deletedAt) return null;
     const [rows, effective, usage, history, invoices, payments] = await Promise.all([
       this.listSubscriptions(),
       getEffectiveEntitlements(organizationId),

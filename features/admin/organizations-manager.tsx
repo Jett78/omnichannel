@@ -1,10 +1,19 @@
 "use client";
 
-import { Building2, Layers, Plus, UserPlus } from "lucide-react";
+import { Building2, Eye, EyeOff, Layers, Plus, RotateCcw, Trash2, UserPlus } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,6 +25,8 @@ export interface AdminOrganizationRow {
   createdLabel: string;
   workspaceCount: number;
   memberCount: number;
+  /** True when the acting admin belongs to one of its workspaces. */
+  currentAdminIsMember: boolean;
   /** Current plan label (Phase C), or null when unassigned. */
   planLabel: string | null;
   workspaces: {
@@ -25,6 +36,14 @@ export interface AdminOrganizationRow {
     memberCount: number;
     channelCount: number;
   }[];
+}
+
+export interface AdminDeletedOrganizationRow {
+  id: string;
+  name: string;
+  workspaceCount: number;
+  deletedLabel: string;
+  deletedByEmail: string | null;
 }
 
 export interface AdminOwnerOption {
@@ -59,9 +78,11 @@ interface OnboardResult {
  */
 export function OrganizationsManager({
   organizations,
+  deletedOrganizations,
   owners,
 }: {
   organizations: AdminOrganizationRow[];
+  deletedOrganizations: AdminDeletedOrganizationRow[];
   owners: AdminOwnerOption[];
 }) {
   const router = useRouter();
@@ -84,6 +105,13 @@ export function OrganizationsManager({
   >({});
   const [workspaceErrors, setWorkspaceErrors] = useState<Record<string, string | null>>({});
   const [workspacePending, setWorkspacePending] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AdminOrganizationRow | null>(null);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [showDeletePassword, setShowDeletePassword] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletePending, setDeletePending] = useState(false);
+  const [restorePending, setRestorePending] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
 
   async function onboardCustomer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -144,6 +172,43 @@ export function OrganizationsManager({
       return;
     }
     setWorkspaceDrafts((prev) => ({ ...prev, [organizationId]: { name: "", ownerUserId: "" } }));
+    router.refresh();
+  }
+
+  async function deleteOrganization() {
+    if (!deleteTarget || !deletePassword) return;
+    setDeleteError(null);
+    setDeletePending(true);
+    const error = await postJson(
+      `/api/admin/organizations/${deleteTarget.id}/delete`,
+      { password: deletePassword },
+    );
+    setDeletePending(false);
+    if (error) {
+      // Wrong password (or throttled): keep the dialog open, clear the
+      // field, nothing was deleted.
+      setDeleteError(error);
+      setDeletePassword("");
+      return;
+    }
+    setDeleteTarget(null);
+    setDeletePassword("");
+    setShowDeletePassword(false);
+    router.refresh();
+  }
+
+  async function restoreOrganization(organizationId: string) {
+    setRestoreError(null);
+    setRestorePending(organizationId);
+    const error = await postJson(
+      `/api/admin/organizations/${organizationId}/restore`,
+      {},
+    );
+    setRestorePending(null);
+    if (error) {
+      setRestoreError(error);
+      return;
+    }
     router.refresh();
   }
 
@@ -306,6 +371,21 @@ export function OrganizationsManager({
                 <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
                   Customer since {organization.createdLabel}
                 </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive shrink-0"
+                  onClick={() => {
+                    setDeleteTarget(organization);
+                    setDeletePassword("");
+                    setDeleteError(null);
+                    setShowDeletePassword(false);
+                  }}
+                >
+                  <Trash2 className="size-4" />
+                  Delete
+                </Button>
               </div>
 
               <div className="flex flex-col gap-4 px-4 py-4 sm:px-5">
@@ -429,6 +509,125 @@ export function OrganizationsManager({
           );
         })
       )}
+
+      {deletedOrganizations.length > 0 ? (
+        <section aria-label="Deleted organizations" className="flex flex-col gap-2.5">
+          <h3 className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm font-semibold">
+            <Trash2 className="size-4" /> Deleted organizations
+            <span className="text-xs font-normal">
+              — access cut, data and billing history kept; restore brings everything back
+            </span>
+          </h3>
+          <ul className="bg-card divide-y overflow-hidden rounded-2xl border">
+            {deletedOrganizations.map((organization) => (
+              <li
+                key={organization.id}
+                className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3 sm:px-5"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium">{organization.name}</span>
+                  <span className="text-muted-foreground block text-xs">
+                    Deleted {organization.deletedLabel}
+                    {organization.deletedByEmail ? ` by ${organization.deletedByEmail}` : ""} ·{" "}
+                    {organization.workspaceCount} workspace
+                    {organization.workspaceCount === 1 ? "" : "s"}
+                  </span>
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={restorePending === organization.id}
+                  onClick={() => void restoreOrganization(organization.id)}
+                >
+                  <RotateCcw className="size-4" />
+                  {restorePending === organization.id ? "Restoring…" : "Restore"}
+                </Button>
+              </li>
+            ))}
+          </ul>
+          {restoreError ? (
+            <p className="text-destructive text-sm" role="alert">
+              {restoreError}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deletePending) {
+            setDeleteTarget(null);
+            setDeletePassword("");
+            setDeleteError(null);
+            setShowDeletePassword(false);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {deleteTarget?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This is a soft delete. Members immediately lose access to its{" "}
+              {deleteTarget?.workspaceCount} workspace
+              {deleteTarget?.workspaceCount === 1 ? "" : "s"}, its channels stop processing and
+              sending messages, and billing reminders stop. All data and billing history are
+              kept, and you can restore the organization later from the Deleted organizations
+              section.
+              {deleteTarget?.currentAdminIsMember
+                ? " You are a member of this organization, so you will lose that workspace access too (the admin console is unaffected)."
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void deleteOrganization();
+            }}
+            className="flex flex-col gap-3"
+          >
+            <div>
+              <Label htmlFor="delete-org-password">Your password</Label>
+              <div className="relative mt-1.5">
+                <Input
+                  id="delete-org-password"
+                  type={showDeletePassword ? "text" : "password"}
+                  value={deletePassword}
+                  onChange={(e) => setDeletePassword(e.target.value)}
+                  placeholder="Enter your account password to confirm"
+                  autoComplete="current-password"
+                  className="pr-10"
+                />
+                <button
+                  type="button"
+                  aria-label={showDeletePassword ? "Hide password" : "Show password"}
+                  className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2.5 -translate-y-1/2"
+                  onClick={() => setShowDeletePassword((prev) => !prev)}
+                >
+                  {showDeletePassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </button>
+              </div>
+            </div>
+            {deleteError ? (
+              <p className="text-destructive text-sm" role="alert">
+                {deleteError}
+              </p>
+            ) : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={deletePending}>Cancel</AlertDialogCancel>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={!deletePassword || deletePending}
+              >
+                <Trash2 className="size-4" />
+                {deletePending ? "Deleting…" : "Delete organization"}
+              </Button>
+            </AlertDialogFooter>
+          </form>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
