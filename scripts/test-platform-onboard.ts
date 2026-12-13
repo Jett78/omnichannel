@@ -156,10 +156,12 @@ async function main(): Promise<void> {
     | { id?: string; created?: boolean; emailSent?: boolean | null }
     | undefined;
   if (reuseOrg?.id) cleanupOrganizationIds.push(reuseOrg.id);
+  // The reused account never set a password, so onboard sends it a
+  // set-password link (emailSent true/false by SMTP reachability).
   check(
-    "existing account reused, no email sent",
+    "existing account reused, set-password email sent (no password yet)",
     reuseOwner?.created === false &&
-      reuseOwner?.emailSent === null &&
+      (reuseOwner?.emailSent === true || reuseOwner?.emailSent === false) &&
       reuseOwner?.id === owner?.id,
   );
   const userCount = await prisma.user.count({ where: { email: ownerEmail } });

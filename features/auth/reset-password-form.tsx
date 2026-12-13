@@ -55,6 +55,11 @@ export function ResetPasswordForm({ token }: { token: string | null }) {
         setError(result.error.message ?? "This reset link is invalid or has expired.");
         return;
       }
+      // The browser may hold another account's session (shared
+      // machine, admin testing the link). Clear it so the sign-in
+      // that follows is unambiguously the person who just set this
+      // password, not whoever was signed in before.
+      await authClient.signOut().catch(() => null);
       setDone(true);
     } catch {
       setError("Something went wrong. Please try again.");

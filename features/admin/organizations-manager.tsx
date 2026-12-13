@@ -54,6 +54,10 @@ export interface AdminOrganizationRow {
 export interface AdminDeletedOrganizationRow {
   id: string;
   name: string;
+  slug: string;
+  /** Plan at deletion time (current subscription), for the plan filter. */
+  planName: string | null;
+  planStatus: string | null;
   workspaceCount: number;
   deletedLabel: string;
   deletedByEmail: string | null;
@@ -84,6 +88,71 @@ interface OnboardResult {
   workspace: { name: string };
 }
 
+/** Soft-deleted organizations with Restore — shared by the Deleted
+ * filter view and the bottom Deleted organizations section. */
+function DeletedOrganizationsList({
+  organizations,
+  restorePending,
+  restoreError,
+  onRestore,
+}: {
+  organizations: AdminDeletedOrganizationRow[];
+  restorePending: string | null;
+  restoreError: string | null;
+  onRestore: (organizationId: string) => void;
+}) {
+  return (
+    <section aria-label="Deleted organizations" className="flex flex-col gap-2.5">
+      <h3 className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm font-semibold">
+        <Trash2 className="size-4" /> Deleted organizations
+        <span className="text-xs font-normal">
+          — access cut, data and billing history kept; restore brings everything back
+        </span>
+      </h3>
+      <ul className="bg-card divide-y overflow-hidden rounded-2xl border">
+        {organizations.map((organization) => (
+          <li
+            key={organization.id}
+            className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3 sm:px-5"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="truncate text-sm font-medium">{organization.name}</span>
+                <span className="rounded-full bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700 dark:bg-red-500/10 dark:text-red-300">
+                  {organization.planName
+                    ? `${organization.planName} · ${organization.planStatus}`
+                    : "No plan assigned"}
+                </span>
+              </span>
+              <span className="text-muted-foreground block text-xs">
+                Deleted {organization.deletedLabel}
+                {organization.deletedByEmail ? ` by ${organization.deletedByEmail}` : ""} ·{" "}
+                {organization.workspaceCount} workspace
+                {organization.workspaceCount === 1 ? "" : "s"}
+              </span>
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={restorePending === organization.id}
+              onClick={() => onRestore(organization.id)}
+            >
+              <RotateCcw className="size-4" />
+              {restorePending === organization.id ? "Restoring…" : "Restore"}
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {restoreError ? (
+        <p className="text-destructive text-sm" role="alert">
+          {restoreError}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 /**
  * Organizations (Phase B): create a customer organization, then create
  * workspaces under it with an existing user as owner. Provisioning
@@ -105,8 +174,6 @@ export function OrganizationsManager({
     ownerEmail: "",
     workspaceName: "",
   });
-  // Workspace name follows the organization name until edited by hand.
-  const [workspaceTouched, setWorkspaceTouched] = useState(false);
   const [onboardError, setOnboardError] = useState<string | null>(null);
   const [onboardNotice, setOnboardNotice] = useState<string | null>(null);
   const [onboardPending, setOnboardPending] = useState(false);
@@ -140,12 +207,32 @@ export function OrganizationsManager({
   const planOptions = useMemo(() => {
     const names = new Set<string>();
     let hasNoPlan = false;
-    for (const organization of organizations) {
+    // Deleted organizations included so the plan filter also works in
+    // the Deleted view.
+    for (const organization of [...organizations, ...deletedOrganizations]) {
       if (organization.planName) names.add(organization.planName);
       else hasNoPlan = true;
     }
     return { names: [...names].sort(), hasNoPlan };
-  }, [organizations]);
+  }, [organizations, deletedOrganizations]);
+
+  const isDeletedView = statusFilter === "DELETED";
+
+  const visibleDeletedOrganizations = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return deletedOrganizations.filter((organization) => {
+      if (planFilter === "NO_PLAN" && organization.planName !== null) return false;
+      if (planFilter !== "ALL" && planFilter !== "NO_PLAN" && organization.planName !== planFilter) {
+        return false;
+      }
+      if (!needle) return true;
+      return (
+        organization.name.toLowerCase().includes(needle) ||
+        organization.slug.toLowerCase().includes(needle) ||
+        (organization.deletedByEmail?.toLowerCase().includes(needle) ?? false)
+      );
+    });
+  }, [deletedOrganizations, search, planFilter]);
 
   const visibleOrganizations = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -201,12 +288,15 @@ export function OrganizationsManager({
       ? data.owner.emailSent === false
         ? `Owner account created for ${data.owner.email}, but the set-password email could not be sent — resend it from the Users page.`
         : `A set-password email was sent to ${data.owner.email}.`
-      : `Existing account ${data.owner.email} was made the owner — no email sent.`;
+      : data.owner.emailSent === true
+        ? `Existing account ${data.owner.email} was made the owner — it had no password yet, so a set-password email was sent.`
+        : data.owner.emailSent === false
+          ? `Existing account ${data.owner.email} was made the owner, but the set-password email could not be sent — resend it from the Users page.`
+          : `Existing account ${data.owner.email} was made the owner — no email sent.`;
     setOnboardNotice(
       `Onboarded "${data.organization.name}" with workspace "${data.workspace.name}". ${ownerNote}`,
     );
     setOnboard({ organizationName: "", ownerName: "", ownerEmail: "", workspaceName: "" });
-    setWorkspaceTouched(false);
     clearFilters();
     router.refresh();
   }
@@ -304,11 +394,7 @@ export function OrganizationsManager({
               className="mt-1.5"
               value={onboard.organizationName}
               onChange={(e) =>
-                setOnboard((prev) => ({
-                  ...prev,
-                  organizationName: e.target.value,
-                  workspaceName: workspaceTouched ? prev.workspaceName : e.target.value,
-                }))
+                setOnboard((prev) => ({ ...prev, organizationName: e.target.value }))
               }
               placeholder="Customer / company name"
               required
@@ -322,11 +408,10 @@ export function OrganizationsManager({
               id="onboard-workspace-name"
               className="mt-1.5"
               value={onboard.workspaceName}
-              onChange={(e) => {
-                setWorkspaceTouched(true);
-                setOnboard((prev) => ({ ...prev, workspaceName: e.target.value }));
-              }}
-              placeholder="Workspace name"
+              onChange={(e) =>
+                setOnboard((prev) => ({ ...prev, workspaceName: e.target.value }))
+              }
+              placeholder="e.g. same as organization"
               required
               minLength={2}
               maxLength={80}
@@ -406,7 +491,7 @@ export function OrganizationsManager({
         ) : null}
       </section>
 
-      {organizations.length > 0 ? (
+      {organizations.length > 0 || deletedOrganizations.length > 0 ? (
         <section
           className="bg-card flex flex-col gap-3 rounded-2xl border p-4 sm:p-5"
           aria-label="Search and filter organizations"
@@ -452,35 +537,80 @@ export function OrganizationsManager({
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by status">
-            {["ALL", "ACTIVE", "TRIALING", "PAST_DUE", "READ_ONLY", "SUSPENDED", "NO_PLAN"].map(
-              (value) => (
-                <button
-                  key={value}
-                  type="button"
-                  onClick={() => setStatusFilter(value)}
-                  className={
-                    statusFilter === value
+            {[
+              "ALL",
+              "ACTIVE",
+              "TRIALING",
+              "PAST_DUE",
+              "READ_ONLY",
+              "SUSPENDED",
+              "NO_PLAN",
+              "DELETED",
+            ].map((value) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setStatusFilter(value)}
+                className={
+                  value === "DELETED"
+                    ? statusFilter === value
+                      ? "rounded-full bg-red-600 px-3 py-1 text-xs font-medium text-white"
+                      : "bg-card rounded-full border border-red-200 px-3 py-1 text-xs font-medium text-red-600 hover:text-red-700 dark:border-red-500/30 dark:text-red-400 dark:hover:text-red-300"
+                    : statusFilter === value
                       ? "bg-indigo-600 rounded-full px-3 py-1 text-xs font-medium text-white"
                       : "bg-card text-muted-foreground hover:text-foreground rounded-full border px-3 py-1 text-xs font-medium"
-                  }
-                >
-                  {value === "ALL"
-                    ? "All"
-                    : value === "NO_PLAN"
-                      ? "No plan"
+                }
+              >
+                {value === "ALL"
+                  ? "All"
+                  : value === "NO_PLAN"
+                    ? "No plan"
+                    : value === "DELETED"
+                      ? "Deleted"
                       : value.replace("_", " ")}
-                </button>
-              ),
-            )}
+              </button>
+            ))}
             <span className="text-muted-foreground ml-auto text-xs tabular-nums">
-              {visibleOrganizations.length} of {organizations.length} organization
-              {organizations.length === 1 ? "" : "s"}
+              {isDeletedView ? (
+                <>
+                  {visibleDeletedOrganizations.length} of {deletedOrganizations.length} deleted
+                  organization{deletedOrganizations.length === 1 ? "" : "s"}
+                </>
+              ) : (
+                <>
+                  {visibleOrganizations.length} of {organizations.length} organization
+                  {organizations.length === 1 ? "" : "s"}
+                </>
+              )}
             </span>
           </div>
         </section>
       ) : null}
 
-      {organizations.length === 0 ? (
+      {isDeletedView ? (
+        deletedOrganizations.length === 0 ? (
+          <p className="text-muted-foreground bg-card rounded-2xl border px-4 py-10 text-center text-sm">
+            No deleted organizations.
+          </p>
+        ) : visibleDeletedOrganizations.length === 0 ? (
+          <div className="bg-card flex flex-col items-center gap-3 rounded-2xl border px-4 py-10 text-center">
+            <p className="text-muted-foreground text-sm">
+              No deleted organizations match this search and filters.
+            </p>
+            <Button type="button" variant="outline" size="sm" onClick={clearFilters}>
+              <X className="size-4" />
+              Clear filters
+            </Button>
+          </div>
+        ) : (
+          <DeletedOrganizationsList
+            organizations={visibleDeletedOrganizations}
+            restorePending={restorePending}
+            restoreError={restoreError}
+            onRestore={(organizationId) => void restoreOrganization(organizationId)}
+          />
+        )
+      ) : organizations.length === 0 ? (
         <p className="text-muted-foreground bg-card rounded-2xl border px-4 py-10 text-center text-sm">
           No organizations yet. Create the first customer organization above.
         </p>
@@ -668,48 +798,13 @@ export function OrganizationsManager({
         })
       )}
 
-      {deletedOrganizations.length > 0 ? (
-        <section aria-label="Deleted organizations" className="flex flex-col gap-2.5">
-          <h3 className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm font-semibold">
-            <Trash2 className="size-4" /> Deleted organizations
-            <span className="text-xs font-normal">
-              — access cut, data and billing history kept; restore brings everything back
-            </span>
-          </h3>
-          <ul className="bg-card divide-y overflow-hidden rounded-2xl border">
-            {deletedOrganizations.map((organization) => (
-              <li
-                key={organization.id}
-                className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3 sm:px-5"
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{organization.name}</span>
-                  <span className="text-muted-foreground block text-xs">
-                    Deleted {organization.deletedLabel}
-                    {organization.deletedByEmail ? ` by ${organization.deletedByEmail}` : ""} ·{" "}
-                    {organization.workspaceCount} workspace
-                    {organization.workspaceCount === 1 ? "" : "s"}
-                  </span>
-                </span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={restorePending === organization.id}
-                  onClick={() => void restoreOrganization(organization.id)}
-                >
-                  <RotateCcw className="size-4" />
-                  {restorePending === organization.id ? "Restoring…" : "Restore"}
-                </Button>
-              </li>
-            ))}
-          </ul>
-          {restoreError ? (
-            <p className="text-destructive text-sm" role="alert">
-              {restoreError}
-            </p>
-          ) : null}
-        </section>
+      {!isDeletedView && deletedOrganizations.length > 0 ? (
+        <DeletedOrganizationsList
+          organizations={deletedOrganizations}
+          restorePending={restorePending}
+          restoreError={restoreError}
+          onRestore={(organizationId) => void restoreOrganization(organizationId)}
+        />
       ) : null}
 
       <AlertDialog
@@ -731,8 +826,7 @@ export function OrganizationsManager({
               {deleteTarget?.workspaceCount} workspace
               {deleteTarget?.workspaceCount === 1 ? "" : "s"}, its channels stop processing and
               sending messages, and billing reminders stop. All data and billing history are
-              kept, and you can restore the organization later from the Deleted organizations
-              section.
+              kept, and you can restore the organization later from the Deleted filter above.
               {deleteTarget?.currentAdminIsMember
                 ? " You are a member of this organization, so you will lose that workspace access too (the admin console is unaffected)."
                 : ""}

@@ -162,6 +162,14 @@ export const platformProvisioningService = {
         deletedAt: true,
         deletedByEmail: true,
         _count: { select: { workspaces: true } },
+        // Current subscription (newest non-CANCELLED) so the Deleted
+        // filter view can apply the plan filter like the main list.
+        subscriptions: {
+          where: { status: { not: "CANCELLED" as const } },
+          orderBy: { createdAt: "desc" as const },
+          take: 1,
+          select: { status: true, plan: { select: { name: true } } },
+        },
       },
     });
     return organizations.map((organization) => ({
@@ -172,6 +180,8 @@ export const platformProvisioningService = {
       deletedAt: organization.deletedAt,
       deletedByEmail: organization.deletedByEmail,
       workspaceCount: organization._count.workspaces,
+      planName: organization.subscriptions[0]?.plan.name ?? null,
+      planStatus: organization.subscriptions[0]?.status ?? null,
     }));
   },
 
@@ -338,9 +348,21 @@ export const platformProvisioningService = {
   async onboardCustomer(admin: PlatformAdmin, rawInput: OnboardCustomerInput) {
     const input = onboardCustomerSchema.parse(rawInput);
     const email = input.ownerEmail.toLowerCase();
-    const existingOwner = await prisma.user.findUnique({
-      where: { email },
-      select: { id: true, name: true, email: true },
+    // Case-insensitive: an older account stored with mixed-case email
+    // must be reused, not twinned by a second lowercase row that owns
+    // the workspace while the person signs in to the first account.
+    const existingOwner = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        accounts: {
+          where: { providerId: "credential" },
+          select: { password: true },
+          take: 1,
+        },
+      },
     });
 
     const organization = await this.createOrganization(admin, {
@@ -353,6 +375,22 @@ export const platformProvisioningService = {
     try {
       if (existingOwner) {
         owner = existingOwner;
+        // Reused account that never set a password (created earlier
+        // by an admin, invite never finished): without a link the
+        // owner cannot sign in at all, so send the set-password
+        // email exactly like a fresh account.
+        if (!existingOwner.accounts[0]?.password) {
+          try {
+            await this.sendSetPasswordLink(existingOwner);
+            emailSent = true;
+          } catch (error) {
+            emailSent = false;
+            console.error(
+              `[provisioning] set-password email failed for ${existingOwner.email}`,
+              error,
+            );
+          }
+        }
       } else {
         const created = await this.createUserByAdmin(admin, {
           name: input.ownerName,
@@ -486,7 +524,10 @@ export const platformProvisioningService = {
   async createUserByAdmin(admin: PlatformAdmin, rawInput: CreateAdminUserInput) {
     const input = createAdminUserSchema.parse(rawInput);
     const email = input.email.toLowerCase();
-    const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+    const existing = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
+      select: { id: true },
+    });
     if (existing) {
       throw AppError.badRequest(`An account with email ${email} already exists`);
     }

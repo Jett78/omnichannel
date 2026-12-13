@@ -53,6 +53,9 @@ export default async function AdminOrganizationsPage() {
         deletedOrganizations={deletedOrganizations.map((organization) => ({
           id: organization.id,
           name: organization.name,
+          slug: organization.slug,
+          planName: organization.planName,
+          planStatus: organization.planStatus,
           workspaceCount: organization.workspaceCount,
           deletedLabel: organization.deletedAt
             ? organization.deletedAt.toLocaleDateString("en-GB", {

@@ -57,7 +57,19 @@ export async function proxy(request: NextRequest) {
   }
 
   const isAuthPage = AUTH_PREFIXES.some((prefix) => pathname === prefix);
-  if (isAuthPage && sessionCookie) {
+  // Explicit auth intent wins over the signed-in shortcut: after a
+  // set-password/reset link the browser may still hold ANOTHER
+  // account's session (shared machine, earlier test account), and
+  // bouncing /login?reset=1 to /dashboard strands the person who
+  // just set their password in that old account — zero workspaces →
+  // "your workspace is being set up" even though their workspace
+  // exists. Same for verification and invitation (next) arrivals.
+  const hasAuthIntent =
+    request.nextUrl.searchParams.has("reset") ||
+    request.nextUrl.searchParams.has("verified") ||
+    request.nextUrl.searchParams.has("next") ||
+    request.nextUrl.searchParams.has("email");
+  if (isAuthPage && sessionCookie && !hasAuthIntent) {
     return NextResponse.redirect(new URL("/dashboard", request.url));
   }
 
