@@ -25,6 +25,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { UserPicker } from "@/features/admin/user-picker";
+import { slugify } from "@/lib/slug";
 
 export interface AdminWorkspaceRow {
   id: string;
@@ -65,9 +66,10 @@ export function SuspendedBadge() {
 
 /**
  * Per-workspace admin actions, shared by the Organizations page
- * workspace rows and the Workspaces page: Edit (name/slug/owner),
- * Suspend (confirm + optional reason, no password — reversible),
- * Resume (immediate, like organization Restore).
+ * workspace rows and the Workspaces page: Edit (name/owner; the
+ * slug auto-derives from the name on rename), Suspend (confirm +
+ * optional reason, no password — reversible), Resume (immediate,
+ * like organization Restore).
  */
 export function WorkspaceAdminActions({
   workspace,
@@ -79,7 +81,6 @@ export function WorkspaceAdminActions({
 
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState(workspace.name);
-  const [editSlug, setEditSlug] = useState(workspace.slug);
   const [editOwnerId, setEditOwnerId] = useState(workspace.owner?.id ?? "");
   const [editError, setEditError] = useState<string | null>(null);
   const [editPending, setEditPending] = useState(false);
@@ -92,12 +93,15 @@ export function WorkspaceAdminActions({
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [resumePending, setResumePending] = useState(false);
 
-  const slugChanged = editSlug.trim() !== workspace.slug;
+  // Slug is derived server-side from the name on rename (deduped
+  // with a -2/-3 suffix if taken); preview the base derivation.
+  const nameChanged = editName.trim() !== workspace.name;
+  const derivedSlug = nameChanged ? slugify(editName) : workspace.slug;
+  const slugWillChange = derivedSlug !== workspace.slug;
   const ownerChanged = editOwnerId !== "" && editOwnerId !== (workspace.owner?.id ?? "");
 
   function openEdit() {
     setEditName(workspace.name);
-    setEditSlug(workspace.slug);
     setEditOwnerId(workspace.owner?.id ?? "");
     setEditError(null);
     setEditOpen(true);
@@ -113,7 +117,6 @@ export function WorkspaceAdminActions({
     setEditPending(true);
     const error = await sendJson("PATCH", `/api/admin/workspaces/${workspace.id}`, {
       name: editName.trim(),
-      slug: editSlug.trim(),
       ownerUserId: editOwnerId,
     });
     setEditPending(false);
@@ -202,8 +205,8 @@ export function WorkspaceAdminActions({
           <DialogHeader>
             <DialogTitle>Edit workspace</DialogTitle>
             <DialogDescription>
-              Name, slug and owner for “{workspace.name}”. Suspended workspaces can be edited
-              too.
+              Name and owner for “{workspace.name}”. The URL slug follows the name
+              automatically. Suspended workspaces can be edited too.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={(e) => void saveEdit(e)} className="flex flex-col gap-4">
@@ -218,27 +221,10 @@ export function WorkspaceAdminActions({
                 minLength={2}
                 maxLength={80}
               />
-            </div>
-            <div>
-              <Label htmlFor={`edit-ws-slug-${workspace.id}`}>Slug</Label>
-              <Input
-                id={`edit-ws-slug-${workspace.id}`}
-                className="mt-1.5 font-mono"
-                value={editSlug}
-                onChange={(e) => setEditSlug(e.target.value)}
-                required
-                minLength={2}
-                maxLength={50}
-                pattern="[a-z0-9-]+"
-                title="Lowercase letters, numbers and hyphens only"
-              />
-              <p className="text-muted-foreground mt-1 text-xs">
-                Lowercase letters, numbers and hyphens.
-              </p>
-              {slugChanged ? (
+              {slugWillChange ? (
                 <p className="mt-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
-                  Changing the slug from /{workspace.slug} breaks widget embeds and links that
-                  use the old slug.
+                  URL slug will change from /{workspace.slug} to /{derivedSlug} — widget
+                  embeds and links using the old slug will break.
                 </p>
               ) : null}
             </div>

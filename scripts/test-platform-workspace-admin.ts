@@ -9,7 +9,8 @@
  * Base URL override: PLATFORM_WORKSPACE_ADMIN_TEST_BASE_URL
  *
  * Proves over HTTP:
- *  - rename + slug change; duplicate slug rejected (409), old slug freed;
+ *  - rename auto-derives slug (client-sent slug ignored), duplicate
+ *    derived slug dedupes with -2, unchanged name keeps slug;
  *  - owner transfer: new owner OWNER, previous owner demoted to ADMIN,
  *    existing member upgraded;
  *  - suspend one of two workspaces: member API 404 there, other
@@ -182,37 +183,44 @@ async function main(): Promise<void> {
     check(`${label} resume is 404`, resume.status === 404, `status ${resume.status}`);
   }
 
-  // ── Edit: rename + slug ───────────────────────────────────────────
-  const newSlug = `wsadmin-renamed-${runId}`;
+  // ── Edit: rename auto-derives slug, client slug ignored ──────────
+  const derivedSlug = `wsadmin-renamed-${runId}`;
   const renamed = await request("PATCH", `/api/admin/workspaces/${workspaceAId}`, adminCookie, {
     name: `WsAdmin Renamed ${runId}`,
-    slug: newSlug,
+    slug: "client-sent-slug-must-be-ignored",
   });
-  check("rename + slug change 200", renamed.status === 200, `status ${renamed.status}`);
+  check("rename 200", renamed.status === 200, `status ${renamed.status}`);
   const rowA = await prisma.workspace.findUnique({
     where: { id: workspaceAId },
     select: { name: true, slug: true },
   });
-  check("name + slug persisted", rowA?.name === `WsAdmin Renamed ${runId}` && rowA?.slug === newSlug);
+  check(
+    "slug derived from name, client slug ignored",
+    rowA?.name === `WsAdmin Renamed ${runId}` && rowA?.slug === derivedSlug,
+    `slug ${rowA?.slug}`,
+  );
 
+  // Renaming B to the same name dedupes the derived slug with -2.
   const dupe = await request("PATCH", `/api/admin/workspaces/${workspaceBId}`, adminCookie, {
-    slug: newSlug,
+    name: `WsAdmin Renamed ${runId}`,
   });
-  check("duplicate slug rejected 409", dupe.status === 409, `status ${dupe.status}`);
-
-  // Old slug is free again: workspace B can take it.
-  const oldSlug = workspaceA.slug;
-  if (oldSlug) {
-    const reuse = await request("PATCH", `/api/admin/workspaces/${workspaceBId}`, adminCookie, {
-      slug: oldSlug,
-    });
-    check("old slug freed for reuse", reuse.status === 200, `status ${reuse.status}`);
-  }
-
-  const badSlug = await request("PATCH", `/api/admin/workspaces/${workspaceAId}`, adminCookie, {
-    slug: "Not A Slug!",
+  check("rename to duplicate name 200", dupe.status === 200, `status ${dupe.status}`);
+  const rowB = await prisma.workspace.findUnique({
+    where: { id: workspaceBId },
+    select: { slug: true },
   });
-  check("invalid slug rejected 400", badSlug.status === 400, `status ${badSlug.status}`);
+  check("duplicate derived slug deduped -2", rowB?.slug === `${derivedSlug}-2`, `slug ${rowB?.slug}`);
+
+  // Name unchanged → slug unchanged (no re-derivation churn).
+  const noop = await request("PATCH", `/api/admin/workspaces/${workspaceBId}`, adminCookie, {
+    name: `WsAdmin Renamed ${runId}`,
+  });
+  check("unchanged-name edit 200", noop.status === 200, `status ${noop.status}`);
+  const rowB2 = await prisma.workspace.findUnique({
+    where: { id: workspaceBId },
+    select: { slug: true },
+  });
+  check("unchanged name keeps slug", rowB2?.slug === `${derivedSlug}-2`, `slug ${rowB2?.slug}`);
 
   // ── Owner transfer: member (AGENT) becomes OWNER, owner → ADMIN ───
   const transfer = await request("PATCH", `/api/admin/workspaces/${workspaceAId}`, adminCookie, {
@@ -244,8 +252,20 @@ async function main(): Promise<void> {
 
   const auditEdit = await prisma.platformAuditLog.findFirst({
     where: { action: "workspace.updated", targetId: workspaceAId },
+    orderBy: { createdAt: "asc" },
   });
   check("workspace.updated audit row written", auditEdit !== null);
+  const auditMeta = auditEdit?.metadata as
+    | { changedFields?: string[]; slugFrom?: string; slugTo?: string }
+    | null
+    | undefined;
+  check(
+    "audit records slug from/to",
+    auditMeta?.changedFields?.includes("slug") === true &&
+      auditMeta?.slugFrom === workspaceA.slug &&
+      auditMeta?.slugTo === derivedSlug,
+    JSON.stringify(auditMeta),
+  );
 
   // ── Suspend workspace A only ──────────────────────────────────────
   const beforeA = await request("GET", `/api/workspaces/${workspaceAId}/conversations`, memberCookie);
@@ -361,6 +381,91 @@ async function main(): Promise<void> {
     {},
   );
   check("unknown workspace suspend is 404", unknown.status === 404, `status ${unknown.status}`);
+
+  // ── Zero-access screen states ─────────────────────────────────────
+  // Suspend BOTH of the member's workspaces: onboarding must say
+  // "temporarily suspended", not "being set up", and must not leak
+  // the internal suspension reason.
+  await request("POST", `/api/admin/workspaces/${workspaceAId}/suspend`, adminCookie, {
+    reason: "internal-only-reason",
+  });
+  await request("POST", `/api/admin/workspaces/${workspaceBId}/suspend`, adminCookie, {});
+  const suspendedScreen = await request("GET", "/onboarding", memberCookie);
+  check(
+    "suspended-only member sees suspended screen",
+    suspendedScreen.status === 200 &&
+      suspendedScreen.text.includes("Your workspace has been temporarily suspended") &&
+      !suspendedScreen.text.includes("being set up") &&
+      !suspendedScreen.text.includes("internal-only-reason"),
+    `status ${suspendedScreen.status}`,
+  );
+  await request("POST", `/api/admin/workspaces/${workspaceAId}/resume`, adminCookie, {});
+  await request("POST", `/api/admin/workspaces/${workspaceBId}/resume`, adminCookie, {});
+  const backToApp = await request("GET", "/onboarding", memberCookie);
+  check(
+    "resume returns member to the app (redirect)",
+    (backToApp.status >= 300 && backToApp.status < 400) ||
+      backToApp.text.includes("NEXT_REDIRECT"),
+    `status ${backToApp.status}`,
+  );
+
+  // Org soft-deleted only → "no longer available", not "being set up".
+  const deletedOrg = await prisma.organization.create({
+    data: {
+      name: `WsAdmin Deleted Co ${runId}`,
+      slug: `wsadmin-deleted-${runId}`,
+      deletedAt: new Date(),
+      deletedByEmail: SUPERADMIN_EMAIL,
+    },
+  });
+  const deletedWs = await prisma.workspace.create({
+    data: {
+      organizationId: deletedOrg.id,
+      name: `WsAdmin Deleted Ws ${runId}`,
+      slug: `wsadmin-deleted-ws-${runId}`,
+    },
+  });
+  const deletedMember = await makeUser(
+    "WsAdmin Deleted Member",
+    `wsadmin-deleted-member-${runId}@probe.local`,
+  );
+  await prisma.workspaceMember.create({
+    data: { workspaceId: deletedWs.id, userId: deletedMember.id, role: "AGENT" },
+  });
+  const deletedSignIn = await signIn(deletedMember.email, "member-password-123");
+  const deletedScreen = await request("GET", "/onboarding", deletedSignIn.cookie);
+  check(
+    "org-deleted-only member sees unavailable screen",
+    deletedScreen.status === 200 &&
+      deletedScreen.text.includes("Your workspace is no longer available") &&
+      !deletedScreen.text.includes("being set up"),
+    `status ${deletedScreen.status}`,
+  );
+  // Restore → back to the app.
+  await prisma.organization.update({
+    where: { id: deletedOrg.id },
+    data: { deletedAt: null, deletedByEmail: null },
+  });
+  const restoredScreen = await request("GET", "/onboarding", deletedSignIn.cookie);
+  check(
+    "org restore returns member to the app (redirect)",
+    (restoredScreen.status >= 300 && restoredScreen.status < 400) ||
+      restoredScreen.text.includes("NEXT_REDIRECT"),
+    `status ${restoredScreen.status}`,
+  );
+  await prisma.workspace.delete({ where: { id: deletedWs.id } }).catch(() => null);
+  await prisma.organization.delete({ where: { id: deletedOrg.id } }).catch(() => null);
+
+  // No memberships at all → keeps the "being set up" message.
+  // (deletedMember's only workspace was just deleted above, so the
+  // same session now has zero memberships — no extra sign-in, which
+  // would trip the auth rate limiter.)
+  const loneScreen = await request("GET", "/onboarding", deletedSignIn.cookie);
+  check(
+    "no-membership user keeps being-set-up screen",
+    loneScreen.status === 200 && loneScreen.text.includes("Your workspace is being set up"),
+    `status ${loneScreen.status}`,
+  );
 }
 
 main()

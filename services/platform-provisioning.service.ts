@@ -30,7 +30,12 @@ import {
   type PurgeOrganizationInput,
   type SuspendWorkspaceInput,
 } from "@/lib/validations";
-import { slugify, uniqueOrganizationSlug, workspaceService } from "@/services/workspace.service";
+import {
+  slugify,
+  uniqueOrganizationSlug,
+  uniqueWorkspaceSlug,
+  workspaceService,
+} from "@/services/workspace.service";
 
 /**
  * Platform provisioning (Phase B) — everything the superadmin does to
@@ -650,10 +655,12 @@ export const platformProvisioningService = {
   },
 
   /**
-   * Edit a workspace from the admin console: name, slug and/or owner.
-   * Slug rules match create (lowercase/hyphens, globally unique);
-   * changing it breaks widget embeds/links using the old slug — the
-   * dialog warns, the service just enforces uniqueness (409 taken).
+   * Edit a workspace from the admin console: name and/or owner.
+   * The slug is not editable — on rename it auto-derives from the
+   * new name (slugify + dedupe excluding self, same scheme as
+   * create: base, base-2, …); name unchanged keeps the slug.
+   * A changed slug breaks widget embeds/links using the old one —
+   * the dialog warns with the derived slug before saving.
    * Owner change: the new owner gets OWNER membership (created or
    * upgraded) and every previous owner is demoted to ADMIN, in one
    * transaction, so the workspace always has exactly the chosen
@@ -685,20 +692,6 @@ export const platformProvisioningService = {
       throw AppError.notFound("Workspace not found");
     }
 
-    if (input.slug !== undefined && input.slug !== workspace.slug) {
-      const taken = await prisma.workspace.findUnique({
-        where: { slug: input.slug },
-        select: { id: true },
-      });
-      if (taken) {
-        throw new AppError(
-          `Slug "${input.slug}" is already used by another workspace`,
-          "SLUG_TAKEN",
-          409,
-        );
-      }
-    }
-
     let newOwner: { id: string; email: string } | null = null;
     if (input.ownerUserId !== undefined) {
       newOwner = await prisma.user.findUnique({
@@ -709,19 +702,27 @@ export const platformProvisioningService = {
     }
 
     const changedFields: string[] = [];
-    if (input.name !== undefined && input.name !== workspace.name) changedFields.push("name");
-    if (input.slug !== undefined && input.slug !== workspace.slug) changedFields.push("slug");
+    const nameChanges = input.name !== undefined && input.name !== workspace.name;
+    if (nameChanges) changedFields.push("name");
     const ownerChanges =
       newOwner !== null &&
       !(workspace.members.length === 1 && workspace.members[0]?.userId === newOwner.id);
     if (ownerChanges) changedFields.push("owner");
 
     const updated = await prisma.$transaction(async (tx) => {
+      // Slug follows the name: derive + dedupe (excluding self)
+      // inside the transaction. Name unchanged → slug untouched,
+      // even if a legacy slug no longer matches the name.
+      const derivedSlug =
+        nameChanges && input.name !== undefined
+          ? await uniqueWorkspaceSlug(tx, slugify(input.name), workspace.id)
+          : workspace.slug;
+      if (derivedSlug !== workspace.slug) changedFields.push("slug");
       const row = await tx.workspace.update({
         where: { id: workspace.id },
         data: {
           ...(input.name !== undefined ? { name: input.name } : {}),
-          ...(input.slug !== undefined ? { slug: input.slug } : {}),
+          ...(derivedSlug !== workspace.slug ? { slug: derivedSlug } : {}),
         },
         select: { id: true, name: true, slug: true, suspendedAt: true },
       });

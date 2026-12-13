@@ -460,9 +460,10 @@ export const deleteUserSchema = deleteOrganizationSchema;
 export type DeleteUserInput = z.infer<typeof deleteUserSchema>;
 
 /**
- * Admin workspace edit: name, slug (same rules as create — lowercase
- * letters, numbers, hyphens) and/or owner. At least one field; the
- * service validates slug uniqueness and owner existence.
+ * Admin workspace edit: name and/or owner. The slug is NOT editable —
+ * it auto-derives from the name on rename (slugify + dedupe, same as
+ * create); a client-sent slug field is stripped by zod and ignored.
+ * At least one field; the service validates owner existence.
  */
 export const adminUpdateWorkspaceSchema = z
   .object({
@@ -472,20 +473,11 @@ export const adminUpdateWorkspaceSchema = z
       .min(2, "Workspace name must be at least 2 characters")
       .max(80)
       .optional(),
-    slug: z
-      .string()
-      .trim()
-      .min(2, "Slug must be at least 2 characters")
-      .max(50)
-      .regex(/^[a-z0-9-]+$/, "Slug may only contain lowercase letters, numbers and hyphens")
-      .optional(),
     ownerUserId: z.string().min(1, "Choose a workspace owner").optional(),
   })
-  .refine(
-    (input) =>
-      input.name !== undefined || input.slug !== undefined || input.ownerUserId !== undefined,
-    { message: "Nothing to update" },
-  );
+  .refine((input) => input.name !== undefined || input.ownerUserId !== undefined, {
+    message: "Nothing to update",
+  });
 export type AdminUpdateWorkspaceInput = z.infer<typeof adminUpdateWorkspaceSchema>;
 
 /** Workspace suspension: optional internal reason, shown in admin. */

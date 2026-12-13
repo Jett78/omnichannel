@@ -39,3 +39,48 @@ export async function getActiveWorkspaceId(userId: string): Promise<string | nul
   const workspace = await getActiveWorkspace(userId);
   return workspace?.id ?? null;
 }
+
+/**
+ * Why a user has no usable workspace — drives the zero-access screen
+ * copy (app/onboarding). "being set up" is only true for a user who
+ * was never added anywhere; a suspended workspace or a soft-deleted
+ * organization must say so instead.
+ */
+export type WorkspaceAccessState =
+  | { state: "active" }
+  | { state: "none" }
+  | { state: "suspended"; workspaceNames: string[] }
+  | { state: "org-deleted"; workspaceNames: string[] };
+
+export async function getWorkspaceAccessState(
+  userId: string,
+): Promise<WorkspaceAccessState> {
+  const memberships = await prisma.workspaceMember.findMany({
+    where: { userId },
+    select: {
+      workspace: {
+        select: {
+          name: true,
+          suspendedAt: true,
+          organization: { select: { deletedAt: true } },
+        },
+      },
+    },
+    orderBy: { createdAt: "asc" },
+  });
+  if (memberships.length === 0) return { state: "none" };
+
+  const suspendedNames: string[] = [];
+  const orgDeletedNames: string[] = [];
+  for (const { workspace } of memberships) {
+    if (workspace.organization.deletedAt) orgDeletedNames.push(workspace.name);
+    else if (workspace.suspendedAt) suspendedNames.push(workspace.name);
+    else return { state: "active" };
+  }
+  // Mixed unavailable: suspension is the reversible, expected-to-return
+  // state, so it wins the message over org deletion.
+  if (suspendedNames.length > 0) {
+    return { state: "suspended", workspaceNames: suspendedNames };
+  }
+  return { state: "org-deleted", workspaceNames: orgDeletedNames };
+}

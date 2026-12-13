@@ -12,6 +12,7 @@ import { getEnv } from "@/lib/env";
 import { sendInvitationEmail } from "@/lib/mail";
 import { canActOnMember } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
+import { slugify } from "@/lib/slug";
 import {
   createTeamSchema,
   createWorkspaceSchema,
@@ -41,15 +42,7 @@ import type { Prisma, Role } from "@/generated/prisma/client";
  * on its own is never trusted.
  */
 
-export function slugify(name: string): string {
-  const base = name
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 50);
-  return base.length >= 2 ? base : "workspace";
-}
+export { slugify };
 
 /**
  * Make a team's membership exactly `memberIds` (Chatwoot-style sync):
@@ -85,14 +78,31 @@ async function syncTeamMembership(
   ]);
 }
 
-async function uniqueSlug(base: string): Promise<string> {
+/**
+ * Workspace slug dedupe: base, then base-2, base-3, … Pass
+ * excludeWorkspaceId on rename so a workspace never collides with
+ * its own current slug.
+ */
+export async function uniqueWorkspaceSlug(
+  client: Prisma.TransactionClient | typeof prisma,
+  base: string,
+  excludeWorkspaceId?: string,
+): Promise<string> {
   let candidate = base;
   let suffix = 2;
-  while (await prisma.workspace.findUnique({ where: { slug: candidate }, select: { id: true } })) {
+  for (;;) {
+    const taken = await client.workspace.findUnique({
+      where: { slug: candidate },
+      select: { id: true },
+    });
+    if (!taken || taken.id === excludeWorkspaceId) return candidate;
     candidate = `${base.slice(0, 44)}-${suffix}`;
     suffix += 1;
   }
-  return candidate;
+}
+
+async function uniqueSlug(base: string): Promise<string> {
+  return uniqueWorkspaceSlug(prisma, base);
 }
 
 /** Organization slug dedupe (Phase B) — same scheme as workspace slugs. */
