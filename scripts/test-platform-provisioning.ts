@@ -323,7 +323,7 @@ async function main(): Promise<void> {
     "PATCH",
     `/api/admin/users/${createdUser.id}/platform-admin`,
     superadmin.cookie,
-    { isPlatformAdmin: true },
+    { isPlatformAdmin: true, password: "Superadmin@123" },
   );
   check("grant platform admin → 200", grant.status === 200, `got ${grant.status}`);
   const grantedHome = await request("GET", "/admin", customerSignIn.cookie);
@@ -343,7 +343,7 @@ async function main(): Promise<void> {
     "PATCH",
     `/api/admin/users/${createdUser.id}/platform-admin`,
     customerSignIn.cookie,
-    { isPlatformAdmin: false },
+    { isPlatformAdmin: false, password: PASSWORD },
   );
   check(
     "revoking the last platform admin refused → 400",
@@ -360,7 +360,7 @@ async function main(): Promise<void> {
     "PATCH",
     `/api/admin/users/${createdUser.id}/platform-admin`,
     superadmin.cookie,
-    { isPlatformAdmin: false },
+    { isPlatformAdmin: false, password: "Superadmin@123" },
   );
   check("revoke platform admin → 200", revoke.status === 200, `got ${revoke.status}`);
   const revokedHome = await request("GET", "/admin", customerSignIn.cookie);

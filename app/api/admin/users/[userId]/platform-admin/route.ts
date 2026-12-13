@@ -5,7 +5,10 @@ import { requirePlatformAdminApi } from "@/lib/platform-admin";
 import { setPlatformAdminSchema } from "@/lib/validations";
 import { platformProvisioningService } from "@/services/platform-provisioning.service";
 
-/** Grant/revoke platform admin (Phase B; last-admin guard in service). */
+/**
+ * Grant/revoke platform admin (Phase B; password-confirmed,
+ * last-admin guard in service).
+ */
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ userId: string }> },
@@ -18,6 +21,8 @@ export async function PATCH(
       admin,
       userId,
       input.isPlatformAdmin,
+      input.password,
+      request.headers,
     );
     return NextResponse.json({ user });
   } catch (error) {

@@ -431,6 +431,10 @@ export type OnboardCustomerInput = z.infer<typeof onboardCustomerSchema>;
 
 export const setPlatformAdminSchema = z.object({
   isPlatformAdmin: z.boolean(),
+  // Granting/revoking platform admin requires the acting superadmin
+  // to re-enter their OWN account password (verified server-side via
+  // Better Auth, same gate as organization delete/purge).
+  password: z.string().min(1, "Enter your account password to confirm"),
 });
 export type SetPlatformAdminInput = z.infer<typeof setPlatformAdminSchema>;
 

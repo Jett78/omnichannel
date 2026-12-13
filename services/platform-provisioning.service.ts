@@ -45,8 +45,9 @@ import { slugify, uniqueOrganizationSlug, workspaceService } from "@/services/wo
 const SET_PASSWORD_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
- * Wrong-password throttle for organization deletion (soft delete and
- * permanent purge share the bucket). The routes
+ * Wrong-password throttle for password-gated admin actions
+ * (organization soft delete, permanent purge, and platform-admin
+ * grant/revoke share the bucket). The routes
  * verify the password through Better Auth's server API, which
  * bypasses Better Auth's HTTP rate limiter, so attempts are capped
  * here: 5 failures per admin per 15 minutes. In-memory (per instance)
@@ -54,17 +55,17 @@ const SET_PASSWORD_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
  * distributed limiter; the session + platform-admin flag are still
  * required before a password can even be tried.
  */
-const DELETE_PASSWORD_MAX_FAILURES = 5;
-const DELETE_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
-const deletePasswordFailures = new Map<string, number[]>();
+const ADMIN_PASSWORD_MAX_FAILURES = 5;
+const ADMIN_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
+const adminPasswordFailures = new Map<string, number[]>();
 
-function assertDeletePasswordAttemptsAllowed(adminId: string): void {
+function assertAdminPasswordAttemptsAllowed(adminId: string): void {
   const now = Date.now();
-  const recent = (deletePasswordFailures.get(adminId) ?? []).filter(
-    (at) => now - at < DELETE_PASSWORD_WINDOW_MS,
+  const recent = (adminPasswordFailures.get(adminId) ?? []).filter(
+    (at) => now - at < ADMIN_PASSWORD_WINDOW_MS,
   );
-  deletePasswordFailures.set(adminId, recent);
-  if (recent.length >= DELETE_PASSWORD_MAX_FAILURES) {
+  adminPasswordFailures.set(adminId, recent);
+  if (recent.length >= ADMIN_PASSWORD_MAX_FAILURES) {
     throw new AppError(
       "Too many incorrect password attempts. Wait 15 minutes and try again.",
       "TOO_MANY_ATTEMPTS",
@@ -73,27 +74,28 @@ function assertDeletePasswordAttemptsAllowed(adminId: string): void {
   }
 }
 
-function recordDeletePasswordFailure(adminId: string): void {
-  const recent = deletePasswordFailures.get(adminId) ?? [];
+function recordAdminPasswordFailure(adminId: string): void {
+  const recent = adminPasswordFailures.get(adminId) ?? [];
   recent.push(Date.now());
-  deletePasswordFailures.set(adminId, recent);
+  adminPasswordFailures.set(adminId, recent);
 }
 
 /**
- * Verify the acting admin's OWN account password for a destructive
- * organization action (soft delete / permanent purge), through Better
+ * Verify the acting admin's OWN account password for a sensitive
+ * admin action (organization soft delete / permanent purge /
+ * platform-admin grant or revoke), through Better
  * Auth's server API against their session — never a hand-rolled hash
- * compare. Shared throttle bucket: failures on either action count
+ * compare. Shared throttle bucket: failures on any action count
  * toward the same 5-per-15-minutes cap. Wrong password throws 403
  * INVALID_PASSWORD with the caller's "nothing happened" message.
  */
-async function verifyAdminPasswordForDelete(
+async function verifyAdminPassword(
   admin: PlatformAdmin,
   password: string,
   requestHeaders: Headers,
   failureMessage: string,
 ): Promise<void> {
-  assertDeletePasswordAttemptsAllowed(admin.id);
+  assertAdminPasswordAttemptsAllowed(admin.id);
   let passwordOk = false;
   try {
     const result = await auth.api.verifyPassword({
@@ -107,10 +109,10 @@ async function verifyAdminPasswordForDelete(
     passwordOk = false;
   }
   if (!passwordOk) {
-    recordDeletePasswordFailure(admin.id);
+    recordAdminPasswordFailure(admin.id);
     throw new AppError(failureMessage, "INVALID_PASSWORD", 403);
   }
-  deletePasswordFailures.delete(admin.id);
+  adminPasswordFailures.delete(admin.id);
 }
 
 export const platformProvisioningService = {
@@ -285,7 +287,7 @@ export const platformProvisioningService = {
       );
     }
 
-    await verifyAdminPasswordForDelete(
+    await verifyAdminPassword(
       admin,
       input.password,
       requestHeaders,
@@ -377,7 +379,7 @@ export const platformProvisioningService = {
       );
     }
 
-    await verifyAdminPasswordForDelete(
+    await verifyAdminPassword(
       admin,
       input.password,
       requestHeaders,
@@ -854,6 +856,10 @@ export const platformProvisioningService = {
         isPlatformAdmin: true,
         createdAt: true,
         _count: { select: { memberships: true } },
+        // Distinct workspace roles held anywhere — drives the Users
+        // page role badges + Owner/Admin/Agent/Viewer filter. One
+        // membership include for the whole list, deduped below.
+        memberships: { select: { role: true } },
         accounts: {
           where: { providerId: "credential" },
           select: { password: true },
@@ -869,6 +875,11 @@ export const platformProvisioningService = {
       isPlatformAdmin: user.isPlatformAdmin,
       createdAt: user.createdAt,
       workspaceCount: user._count.memberships,
+      roles: [...new Set(user.memberships.map((membership) => membership.role))].sort(
+        (a, b) =>
+          ["OWNER", "ADMIN", "AGENT", "VIEWER"].indexOf(a) -
+          ["OWNER", "ADMIN", "AGENT", "VIEWER"].indexOf(b),
+      ),
       // Admin-created users have no credential account until they set
       // a password — that is exactly who "resend set-password" is for.
       hasPassword: Boolean(user.accounts[0]?.password),
@@ -964,16 +975,36 @@ export const platformProvisioningService = {
   },
 
   /**
-   * Grant/revoke the platform-admin flag. The last remaining admin
-   * can never be revoked (same guard as scripts/make-platform-admin.ts)
-   * so the console can't lock itself out.
+   * Grant/revoke the platform-admin flag, password-confirmed: the
+   * acting superadmin re-enters their OWN account password (same
+   * verify + throttle bucket as organization delete/purge), since
+   * this flag is full access to every customer and billing. The
+   * last remaining admin can never be revoked (same guard as
+   * scripts/make-platform-admin.ts) so the console can't lock
+   * itself out. Self-revoke is allowed by the service when another
+   * admin remains; the console UI disables it for the signed-in
+   * admin (use another admin or the script).
    */
-  async setPlatformAdmin(admin: PlatformAdmin, userId: string, isPlatformAdmin: boolean) {
+  async setPlatformAdmin(
+    admin: PlatformAdmin,
+    userId: string,
+    isPlatformAdmin: boolean,
+    password: string,
+    requestHeaders: Headers,
+  ) {
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, email: true, isPlatformAdmin: true },
     });
     if (!user) throw AppError.notFound("User not found");
+    await verifyAdminPassword(
+      admin,
+      password,
+      requestHeaders,
+      isPlatformAdmin
+        ? "Incorrect password — platform admin was not granted."
+        : "Incorrect password — platform admin was not revoked.",
+    );
     if (user.isPlatformAdmin === isPlatformAdmin) {
       return { id: user.id, email: user.email, isPlatformAdmin: user.isPlatformAdmin };
     }

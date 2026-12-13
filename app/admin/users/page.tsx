@@ -28,6 +28,7 @@ export default async function AdminUsersPage() {
           emailVerified: user.emailVerified,
           isPlatformAdmin: user.isPlatformAdmin,
           workspaceCount: user.workspaceCount,
+          roles: user.roles,
           hasPassword: user.hasPassword,
           createdLabel: user.createdAt.toLocaleDateString("en-GB", {
             day: "numeric",
