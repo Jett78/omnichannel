@@ -10,6 +10,12 @@ import type { EntitlementKey, EntitlementValue } from "@/lib/entitlements-regist
  *
  * Bands mirror the local market benchmark researched 2026-12-07;
  * features gate only things the product actually has.
+ *
+ * Three public packages only (Jeet, 2026-12-13): Starter, Pro,
+ * Growth. The former Scale plan was removed from launch data;
+ * migration 20261213160000_remove_scale_plan deletes the Scale row
+ * from existing databases (or archives it if billing/subscription
+ * history references it). Internal is the hidden system plan.
  */
 
 export interface LaunchPlanPrice {
@@ -144,35 +150,6 @@ export const LAUNCH_PLANS: LaunchPlan[] = [
       "knowledge.entries.max": 200,
       "knowledge.documents.max": 200,
       "knowledge.storage.bytes": 2147483648,
-      "automation.rules.max": null,
-      "webhooks.max": null,
-      "history.retentionDays": null,
-      ...ALL_FEATURES_ON,
-    } as Record<EntitlementKey, EntitlementValue>,
-  },
-  {
-    id: "plan_scale_v1",
-    code: "scale",
-    version: 1,
-    name: "Scale",
-    description: "Highest standard limits with guided onboarding.",
-    trialDays: 0,
-    isPublic: true,
-    sortOrder: 4,
-    prices: [
-      { interval: "YEAR", amount: 96000, compareAtAmount: 120000 },
-      { interval: "MONTH", amount: 10000, compareAtAmount: null },
-    ],
-    entitlements: {
-      "members.max": 20,
-      "channels.max": 20,
-      "workspaces.max": 5,
-      "teams.max": null,
-      "ai.actions.monthly": 50000,
-      "ai.tokens.monthly": null,
-      "knowledge.entries.max": 1000,
-      "knowledge.documents.max": 1000,
-      "knowledge.storage.bytes": 10737418240,
       "automation.rules.max": null,
       "webhooks.max": null,
       "history.retentionDays": null,

@@ -109,8 +109,34 @@ async function main(): Promise<void> {
   const plans = (plansRes.json?.plans ?? []) as any[];
   const starter = plans.find((p) => p.code === "starter" && p.version === 1);
   const pro = plans.find((p) => p.code === "pro" && p.version === 1);
+  const growth = plans.find((p) => p.code === "growth" && p.version === 1);
+  const scale = plans.find((p) => p.code === "scale" && p.version === 1);
   const internal = plans.find((p) => p.code === "internal" && p.version === 1);
-  check("launch plans exist (starter/pro/internal)", Boolean(starter && pro && internal));
+  check(
+    "launch plans exist (starter/pro/growth/internal)",
+    Boolean(starter && pro && growth && internal),
+  );
+  // Three public packages only (Jeet, 2026-12-13): Scale was removed
+  // from launch data; the remove-scale migration deletes its row, or
+  // archives it when subscription/billing history references it.
+  const publishedPublicLaunch = plans.filter(
+    (p) =>
+      ["starter", "pro", "growth", "scale"].includes(p.code) &&
+      p.version === 1 &&
+      p.status === "PUBLISHED" &&
+      p.isPublic === true,
+  );
+  check(
+    "exactly 3 published public launch plans (starter/pro/growth)",
+    publishedPublicLaunch.length === 3 &&
+      publishedPublicLaunch.every((p) => p.code !== "scale"),
+    JSON.stringify(publishedPublicLaunch.map((p) => p.code)),
+  );
+  check(
+    "scale absent or archived + not public (never assignable)",
+    !scale || (scale.status === "ARCHIVED" && scale.isPublic === false),
+    scale ? `${scale.status} isPublic=${scale.isPublic}` : "absent",
+  );
   check(
     "starter YEAR price 24000 compare-at 30000, seats 2, channels 3",
     starter?.prices.find((p: any) => p.interval === "YEAR")?.amount === 24000 &&

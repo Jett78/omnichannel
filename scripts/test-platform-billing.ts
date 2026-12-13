@@ -506,7 +506,11 @@ async function main(): Promise<void> {
     ownBilling.status === 200 &&
       Array.isArray(ownBilling.json?.billing?.invoices) &&
       ownBilling.json.billing.invoices.length >= 1 &&
-      ownBilling.json.billing.plans.length >= 4,
+      // Three public packages only (Scale removed 2026-12-13).
+      ownBilling.json.billing.plans.length === 3 &&
+      ownBilling.json.billing.plans.every(
+        (p: any) => p.code !== "scale",
+      ),
     `got ${ownBilling.status}`,
   );
   const nonAdminApi = await request("GET", "/api/admin/billing/invoices", ownerReq.cookie);
