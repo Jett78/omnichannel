@@ -9,9 +9,11 @@ import {
   createAdminUserSchema,
   createOrganizationSchema,
   createOrganizationWorkspaceSchema,
+  onboardCustomerSchema,
   type CreateAdminUserInput,
   type CreateOrganizationInput,
   type CreateOrganizationWorkspaceInput,
+  type OnboardCustomerInput,
 } from "@/lib/validations";
 import { slugify, uniqueOrganizationSlug, workspaceService } from "@/services/workspace.service";
 
@@ -36,7 +38,8 @@ const SET_PASSWORD_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const platformProvisioningService = {
   async listOrganizations() {
     const organizations = await prisma.organization.findMany({
-      orderBy: { createdAt: "asc" },
+      // Newest first — a just-created organization lands at the top.
+      orderBy: { createdAt: "desc" },
       include: {
         workspaces: {
           select: {
@@ -131,6 +134,94 @@ export const platformProvisioningService = {
       },
     });
     return workspace;
+  },
+
+  /**
+   * One-form onboarding: organization + owner account + workspace in a
+   * single call, reusing the three provisioning steps above (same slug
+   * dedupe, set-password email, audit rows).
+   *
+   * If an account with the owner email already exists it is reused as
+   * owner and no set-password email is sent — the response says which
+   * happened (`owner.created` / `owner.emailSent`).
+   *
+   * The steps can't share one transaction (workspace creation runs its
+   * own, and the set-password email is a side effect), so a failure
+   * part-way returns a clear partial-state error naming what was
+   * already created instead of leaving silent half-state.
+   */
+  async onboardCustomer(admin: PlatformAdmin, rawInput: OnboardCustomerInput) {
+    const input = onboardCustomerSchema.parse(rawInput);
+    const email = input.ownerEmail.toLowerCase();
+    const existingOwner = await prisma.user.findUnique({
+      where: { email },
+      select: { id: true, name: true, email: true },
+    });
+
+    const organization = await this.createOrganization(admin, {
+      name: input.organizationName,
+    });
+
+    let owner: { id: string; name: string; email: string };
+    let ownerCreated = false;
+    let emailSent: boolean | null = null;
+    try {
+      if (existingOwner) {
+        owner = existingOwner;
+      } else {
+        const created = await this.createUserByAdmin(admin, {
+          name: input.ownerName,
+          email,
+        });
+        owner = created;
+        ownerCreated = true;
+        emailSent = created.emailSent;
+      }
+    } catch (error) {
+      throw new AppError(
+        `Organization "${organization.name}" was created, but the owner account could not be: ${
+          error instanceof Error ? error.message : "unknown error"
+        } Create the user on the Users page, then add the workspace from the organization card.`,
+        "ONBOARD_PARTIAL",
+        500,
+      );
+    }
+
+    let workspace;
+    try {
+      workspace = await this.createWorkspaceForOrganization(admin, organization.id, {
+        name: input.workspaceName,
+        ownerUserId: owner.id,
+      });
+    } catch (error) {
+      throw new AppError(
+        `Organization "${organization.name}" and owner account ${owner.email} are ready, but workspace creation failed: ${
+          error instanceof Error ? error.message : "unknown error"
+        } Add the workspace from the organization card below.`,
+        "ONBOARD_PARTIAL",
+        500,
+      );
+    }
+
+    await logPlatformAction(admin, "customer.onboarded", {
+      targetType: "organization",
+      targetId: organization.id,
+      metadata: {
+        organizationName: organization.name,
+        workspaceId: workspace.id,
+        workspaceName: workspace.name,
+        ownerUserId: owner.id,
+        ownerEmail: owner.email,
+        ownerCreated,
+        emailSent,
+      },
+    });
+
+    return {
+      organization: { id: organization.id, name: organization.name, slug: organization.slug },
+      owner: { ...owner, created: ownerCreated, emailSent },
+      workspace: { id: workspace.id, name: workspace.name, slug: workspace.slug },
+    };
   },
 
   async listWorkspaces() {

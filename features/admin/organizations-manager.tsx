@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, Layers, Plus } from "lucide-react";
+import { Building2, Layers, Plus, UserPlus } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
@@ -46,6 +46,12 @@ async function postJson(url: string, body: unknown): Promise<string | null> {
   return data?.error?.message ?? "Something went wrong. Please try again.";
 }
 
+interface OnboardResult {
+  organization: { name: string };
+  owner: { name: string; email: string; created: boolean; emailSent: boolean | null };
+  workspace: { name: string };
+}
+
 /**
  * Organizations (Phase B): create a customer organization, then create
  * workspaces under it with an existing user as owner. Provisioning
@@ -59,6 +65,17 @@ export function OrganizationsManager({
   owners: AdminOwnerOption[];
 }) {
   const router = useRouter();
+  const [onboard, setOnboard] = useState({
+    organizationName: "",
+    ownerName: "",
+    ownerEmail: "",
+    workspaceName: "",
+  });
+  // Workspace name follows the organization name until edited by hand.
+  const [workspaceTouched, setWorkspaceTouched] = useState(false);
+  const [onboardError, setOnboardError] = useState<string | null>(null);
+  const [onboardNotice, setOnboardNotice] = useState<string | null>(null);
+  const [onboardPending, setOnboardPending] = useState(false);
   const [orgName, setOrgName] = useState("");
   const [orgError, setOrgError] = useState<string | null>(null);
   const [orgPending, setOrgPending] = useState(false);
@@ -67,6 +84,40 @@ export function OrganizationsManager({
   >({});
   const [workspaceErrors, setWorkspaceErrors] = useState<Record<string, string | null>>({});
   const [workspacePending, setWorkspacePending] = useState<string | null>(null);
+
+  async function onboardCustomer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setOnboardError(null);
+    setOnboardNotice(null);
+    setOnboardPending(true);
+    const res = await fetch("/api/admin/organizations/onboard", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(onboard),
+    });
+    const data = (await res.json().catch(() => null)) as
+      | (OnboardResult & { error?: { message?: string } })
+      | null;
+    setOnboardPending(false);
+    if (!res.ok || !data) {
+      setOnboardError(data?.error?.message ?? "Something went wrong. Please try again.");
+      // A partial failure may still have created the organization —
+      // refresh so it shows at the top of the list either way.
+      router.refresh();
+      return;
+    }
+    const ownerNote = data.owner.created
+      ? data.owner.emailSent === false
+        ? `Owner account created for ${data.owner.email}, but the set-password email could not be sent — resend it from the Users page.`
+        : `A set-password email was sent to ${data.owner.email}.`
+      : `Existing account ${data.owner.email} was made the owner — no email sent.`;
+    setOnboardNotice(
+      `Onboarded "${data.organization.name}" with workspace "${data.workspace.name}". ${ownerNote}`,
+    );
+    setOnboard({ organizationName: "", ownerName: "", ownerEmail: "", workspaceName: "" });
+    setWorkspaceTouched(false);
+    router.refresh();
+  }
 
   async function createOrganization(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -98,6 +149,94 @@ export function OrganizationsManager({
 
   return (
     <div className="flex flex-col gap-6">
+      <section className="bg-card rounded-2xl border p-4 sm:p-5" aria-label="Onboard customer">
+        <h3 className="text-sm font-semibold">Onboard customer</h3>
+        <p className="text-muted-foreground mt-0.5 text-xs">
+          Creates the organization, the owner&apos;s account and their workspace in one go. The
+          owner gets an email to set their own password (valid 7 days); if that email already has
+          an account, it becomes the owner instead.
+        </p>
+        <form
+          onSubmit={(e) => void onboardCustomer(e)}
+          className="mt-4 grid gap-3 sm:grid-cols-2"
+        >
+          <div>
+            <Label htmlFor="onboard-org-name">Organization name</Label>
+            <Input
+              id="onboard-org-name"
+              className="mt-1.5"
+              value={onboard.organizationName}
+              onChange={(e) =>
+                setOnboard((prev) => ({
+                  ...prev,
+                  organizationName: e.target.value,
+                  workspaceName: workspaceTouched ? prev.workspaceName : e.target.value,
+                }))
+              }
+              placeholder="Customer / company name"
+              required
+              minLength={2}
+              maxLength={80}
+            />
+          </div>
+          <div>
+            <Label htmlFor="onboard-workspace-name">Workspace name</Label>
+            <Input
+              id="onboard-workspace-name"
+              className="mt-1.5"
+              value={onboard.workspaceName}
+              onChange={(e) => {
+                setWorkspaceTouched(true);
+                setOnboard((prev) => ({ ...prev, workspaceName: e.target.value }));
+              }}
+              placeholder="Workspace name"
+              required
+              minLength={2}
+              maxLength={80}
+            />
+          </div>
+          <div>
+            <Label htmlFor="onboard-owner-name">Owner name</Label>
+            <Input
+              id="onboard-owner-name"
+              className="mt-1.5"
+              value={onboard.ownerName}
+              onChange={(e) => setOnboard((prev) => ({ ...prev, ownerName: e.target.value }))}
+              placeholder="Full name"
+              required
+              minLength={2}
+              maxLength={100}
+            />
+          </div>
+          <div>
+            <Label htmlFor="onboard-owner-email">Owner email</Label>
+            <Input
+              id="onboard-owner-email"
+              className="mt-1.5"
+              type="email"
+              value={onboard.ownerEmail}
+              onChange={(e) => setOnboard((prev) => ({ ...prev, ownerEmail: e.target.value }))}
+              placeholder="customer@company.com"
+              required
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <Button type="submit" disabled={onboardPending}>
+              <UserPlus className="size-4" />
+              {onboardPending ? "Onboarding…" : "Onboard customer"}
+            </Button>
+          </div>
+        </form>
+        {onboardError ? (
+          <p className="text-destructive mt-3 text-sm" role="alert">
+            {onboardError}
+          </p>
+        ) : null}
+        {onboardNotice ? (
+          <p className="mt-3 text-sm text-emerald-600">{onboardNotice}</p>
+        ) : null}
+      </section>
+
       <section className="bg-card rounded-2xl border p-4 sm:p-5" aria-label="Create organization">
         <h3 className="text-sm font-semibold">New organization</h3>
         <p className="text-muted-foreground mt-0.5 text-xs">

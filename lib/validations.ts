@@ -416,6 +416,19 @@ export const createOrganizationWorkspaceSchema = z.object({
 });
 export type CreateOrganizationWorkspaceInput = z.infer<typeof createOrganizationWorkspaceSchema>;
 
+/** One-form onboarding: organization + owner account + workspace. */
+export const onboardCustomerSchema = z.object({
+  organizationName: z
+    .string()
+    .trim()
+    .min(2, "Organization name must be at least 2 characters")
+    .max(80),
+  ownerName: z.string().trim().min(2, "Name must be at least 2 characters").max(100),
+  ownerEmail: z.email("Enter a valid email address"),
+  workspaceName: z.string().trim().min(2, "Workspace name must be at least 2 characters").max(80),
+});
+export type OnboardCustomerInput = z.infer<typeof onboardCustomerSchema>;
+
 export const setPlatformAdminSchema = z.object({
   isPlatformAdmin: z.boolean(),
 });

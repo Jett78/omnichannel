@@ -30,7 +30,7 @@ export default async function AdminOrganizationsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Organizations"
-        description="One organization per customer. Create the organization, create the owner's account on the Users page, then create their workspace here."
+        description="One organization per customer. Onboard a customer in one form, or create the pieces separately below."
       />
       <OrganizationsManager
         organizations={organizations.map((organization) => ({
