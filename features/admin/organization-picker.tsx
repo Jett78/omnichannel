@@ -1,11 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 
-import {
-  SearchableSelect,
-  type SearchableSelectOption,
-} from "@/components/ui/searchable-select";
+import { SearchableSelect, type SearchableSelectOption } from "@/components/ui/searchable-select";
+import { fetchAdminJson } from "@/features/admin/admin-queries";
 
 export interface OrganizationPickerOption {
   id: string;
@@ -19,9 +18,10 @@ const DEBOUNCE_MS = 300;
  * Organization picker backed by server search
  * (GET /api/admin/organizations/search, max 10) instead of loading
  * every organization into the page — safe with thousands of
- * customers. Typing is debounced 300ms; stale responses are dropped
- * by sequence number. The selected option is remembered locally so
- * its label survives later searches that no longer include it.
+ * customers. Typing is debounced 300ms into the React Query key;
+ * previous results stay visible while the next search loads. The
+ * selected option is remembered locally so its label survives
+ * later searches that no longer include it.
  */
 export function OrganizationPicker({
   id,
@@ -36,55 +36,44 @@ export function OrganizationPicker({
   placeholder?: string;
   className?: string;
 }) {
-  const [options, setOptions] = useState<SearchableSelectOption[]>([]);
-  const [total, setTotal] = useState<number | undefined>(undefined);
-  const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<SearchableSelectOption | null>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const sequenceRef = useRef(0);
+  // null until the combobox first asks for results (open/typing).
+  const [query, setQuery] = useState<string | null>(null);
+  const [debouncedQuery, setDebouncedQuery] = useState<string | null>(null);
 
-  useEffect(
-    () => () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      sequenceRef.current += 1;
+  useEffect(() => {
+    if (query === null) return;
+    const timer = setTimeout(() => setDebouncedQuery(query), DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const search = useQuery({
+    queryKey: ["admin", "organizations", "search", debouncedQuery],
+    queryFn: async (): Promise<{
+      items: OrganizationPickerOption[];
+      total: number;
+    }> => {
+      const params = new URLSearchParams({ q: debouncedQuery ?? "", limit: "10" });
+      const data = await fetchAdminJson<{
+        items: OrganizationPickerOption[];
+        total: number;
+      }>(`/api/admin/organizations/search?${params.toString()}`, "Search failed.");
+      if (!Array.isArray(data.items)) throw new Error("Search failed.");
+      return data;
     },
-    [],
-  );
+    enabled: debouncedQuery !== null,
+    placeholderData: keepPreviousData,
+  });
 
-  function handleQueryChange(query: string) {
-    if (timerRef.current) clearTimeout(timerRef.current);
-    const sequence = ++sequenceRef.current;
-    setLoading(true);
-    timerRef.current = setTimeout(() => {
-      void (async () => {
-        try {
-          const params = new URLSearchParams({ q: query, limit: "10" });
-          const res = await fetch(`/api/admin/organizations/search?${params.toString()}`);
-          if (sequence !== sequenceRef.current) return;
-          if (!res.ok) throw new Error("search failed");
-          const data = (await res.json()) as {
-            items: OrganizationPickerOption[];
-            total: number;
-          };
-          if (sequence !== sequenceRef.current) return;
-          setOptions(
-            data.items.map((organization) => ({
-              value: organization.id,
-              label: organization.name,
-              sublabel: `/${organization.slug}`,
-            })),
-          );
-          setTotal(data.total);
-        } catch {
-          if (sequence !== sequenceRef.current) return;
-          setOptions([]);
-          setTotal(0);
-        } finally {
-          if (sequence === sequenceRef.current) setLoading(false);
-        }
-      })();
-    }, DEBOUNCE_MS);
-  }
+  const options: SearchableSelectOption[] = search.isError
+    ? []
+    : (search.data?.items ?? []).map((organization) => ({
+        value: organization.id,
+        label: organization.name,
+        sublabel: `/${organization.slug}`,
+      }));
+  const total = search.isError ? 0 : search.data?.total;
+  const loading = query !== null && (query !== debouncedQuery || search.isFetching);
 
   const mergedOptions =
     selected && !options.some((option) => option.value === selected.value)
@@ -97,16 +86,14 @@ export function OrganizationPicker({
       className={className}
       value={value}
       onChange={(next) => {
-        setSelected(
-          next ? (mergedOptions.find((option) => option.value === next) ?? null) : null,
-        );
+        setSelected(next ? (mergedOptions.find((option) => option.value === next) ?? null) : null);
         onChange(next);
       }}
       options={mergedOptions}
       placeholder={placeholder}
       searchPlaceholder="Search organizations…"
       emptyText="No organizations match."
-      onQueryChange={handleQueryChange}
+      onQueryChange={setQuery}
       totalMatches={total}
       loading={loading}
     />

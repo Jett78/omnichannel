@@ -1,7 +1,7 @@
 "use client";
 
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, ArchiveRestore, Copy, Pencil, Plus, Trash2 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import {
@@ -20,6 +20,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { adminKeys, fetchAdminJson, invalidateAdminQueries } from "@/features/admin/admin-queries";
+import { AdminCardsSkeleton } from "@/features/admin/admin-skeletons";
 import { adminFetch, formatLimit, formatNpr } from "@/features/admin/plan-format";
 import {
   ENTITLEMENT_REGISTRY,
@@ -52,10 +54,18 @@ const selectClass = "border-input bg-background mt-1.5 h-9 w-full rounded-md bor
  * subscribers immediately; price changes from the next invoice).
  * Clone-to-new-version remains for staged changes. Delete archives
  * plans with history; zero-history plans hard-delete. Internal is
- * protected from archive/delete.
+ * protected from archive/delete. Loads client-side via React Query
+ * (GET /api/admin/plans); mutations invalidate plans/subscriptions/
+ * usage, since limits and prices feed both.
  */
-export function PlansManager({ plans }: { plans: AdminPlanRow[] }) {
-  const router = useRouter();
+export function PlansManager() {
+  const queryClient = useQueryClient();
+  const plansQuery = useQuery({
+    queryKey: adminKeys.plans,
+    queryFn: () =>
+      fetchAdminJson<{ plans: AdminPlanRow[] }>("/api/admin/plans", "Could not load plans."),
+  });
+  const plans = plansQuery.data?.plans ?? [];
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -83,7 +93,7 @@ export function PlansManager({ plans }: { plans: AdminPlanRow[] }) {
       setError(failure);
       return false;
     }
-    router.refresh();
+    void invalidateAdminQueries(queryClient, "plans", "subscriptions", "usage");
     return true;
   }
 
@@ -210,18 +220,38 @@ export function PlansManager({ plans }: { plans: AdminPlanRow[] }) {
         </CardContent>
       </Card>
 
-      {plans.filter((plan) => plan.status !== "ARCHIVED").map((plan) => renderPlan(plan))}
-      {plans.some((plan) => plan.status === "ARCHIVED") ? (
+      {plansQuery.isPending ? (
+        <AdminCardsSkeleton />
+      ) : plansQuery.isError ? (
+        <div className="bg-card flex flex-col items-center gap-3 rounded-2xl border px-4 py-10 text-center">
+          <p className="text-destructive text-sm" role="alert">
+            {plansQuery.error instanceof Error ? plansQuery.error.message : "Could not load plans."}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void plansQuery.refetch()}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : (
         <>
-          <h3 className="text-muted-foreground flex items-center gap-2 text-sm font-semibold">
-            <Archive className="size-4" /> Archived plans
-            <span className="text-xs font-normal">
-              — hidden from assignment, existing subscribers keep working
-            </span>
-          </h3>
-          {plans.filter((plan) => plan.status === "ARCHIVED").map((plan) => renderPlan(plan))}
+          {plans.filter((plan) => plan.status !== "ARCHIVED").map((plan) => renderPlan(plan))}
+          {plans.some((plan) => plan.status === "ARCHIVED") ? (
+            <>
+              <h3 className="text-muted-foreground flex items-center gap-2 text-sm font-semibold">
+                <Archive className="size-4" /> Archived plans
+                <span className="text-xs font-normal">
+                  — hidden from assignment, existing subscribers keep working
+                </span>
+              </h3>
+              {plans.filter((plan) => plan.status === "ARCHIVED").map((plan) => renderPlan(plan))}
+            </>
+          ) : null}
         </>
-      ) : null}
+      )}
 
       <AlertDialog
         open={deleteTarget !== null}

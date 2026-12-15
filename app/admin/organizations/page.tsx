@@ -1,40 +1,18 @@
 import { connection } from "next/server";
 
 import { PageHeader } from "@/components/layout/page-header";
-import {
-  OrganizationsManager,
-  type AdminDeletedOrganizationRow,
-  type AdminOrganizationRow,
-} from "@/features/admin/organizations-manager";
-import type { ServerListPageData } from "@/features/admin/use-server-list";
+import { OrganizationsManager } from "@/features/admin/organizations-manager";
 import { requirePlatformAdminPage } from "@/lib/platform-admin";
-import { platformProvisioningService } from "@/services/platform-provisioning.service";
-
-/** Serialize service rows (Dates) for the client component. */
-function serialize<T>(value: unknown): ServerListPageData<T> {
-  return JSON.parse(JSON.stringify(value)) as ServerListPageData<T>;
-}
 
 /**
- * Organizations (Phase B): customer provisioning root. Server loads
- * ONLY the first page (20) + first deleted page; search/filters/
- * pagination fetch from GET /api/admin/organizations.
+ * Organizations (Phase B): customer provisioning root. Data loads
+ * client-side via React Query (GET /api/admin/organizations,
+ * server-paginated); the sidebar prefetches page 1 on hover.
  */
 export default async function AdminOrganizationsPage() {
   await connection();
-  // Guard before any query — layout guard alone leaks via streaming.
-  const admin = await requirePlatformAdminPage();
-
-  const [initialPage, initialDeleted] = await Promise.all([
-    platformProvisioningService.listOrganizationsPage(
-      { page: 1, pageSize: 20 },
-      admin.id,
-    ),
-    platformProvisioningService.listOrganizationsPage(
-      { status: "DELETED", page: 1, pageSize: 20 },
-      admin.id,
-    ),
-  ]);
+  // Guard before any render — layout guard alone leaks via streaming.
+  await requirePlatformAdminPage();
 
   return (
     <div className="flex flex-col gap-6">
@@ -42,10 +20,7 @@ export default async function AdminOrganizationsPage() {
         title="Organizations"
         description="One organization per customer. Onboard a customer in one form — organization, owner and workspace together."
       />
-      <OrganizationsManager
-        initialPage={serialize<AdminOrganizationRow>(initialPage)}
-        initialDeleted={serialize<AdminDeletedOrganizationRow>(initialDeleted)}
-      />
+      <OrganizationsManager />
     </div>
   );
 }

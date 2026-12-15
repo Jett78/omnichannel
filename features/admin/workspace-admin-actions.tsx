@@ -1,7 +1,7 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { Ban, Pencil, Play } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import {
@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { invalidateAdminQueries } from "@/features/admin/admin-queries";
 import { UserPicker } from "@/features/admin/user-picker";
 import { slugify } from "@/lib/slug";
 
@@ -38,11 +39,7 @@ export interface AdminWorkspaceRow {
   owner: { id: string; name: string; email: string } | null;
 }
 
-async function sendJson(
-  method: string,
-  url: string,
-  body: unknown,
-): Promise<string | null> {
+async function sendJson(method: string, url: string, body: unknown): Promise<string | null> {
   const res = await fetch(url, {
     method,
     headers: { "content-type": "application/json" },
@@ -78,14 +75,17 @@ export function WorkspaceAdminActions({
   workspace: AdminWorkspaceRow;
   /**
    * Called after a successful edit/suspend/resume. Server-paginated
-   * lists pass their reload; default is a router refresh.
+   * lists pass their reload; default invalidates the organizations
+   * and workspaces queries (both embed workspace rows).
    */
   onChanged?: () => void;
 }) {
-  const router = useRouter();
+  const queryClient = useQueryClient();
   const notifyChanged = () => {
     if (onChanged) onChanged();
-    else router.refresh();
+    else {
+      void invalidateAdminQueries(queryClient, "organizations", "workspaces");
+    }
   };
   const suspended = workspace.suspendedAt !== null;
 
@@ -215,8 +215,8 @@ export function WorkspaceAdminActions({
           <DialogHeader>
             <DialogTitle>Edit workspace</DialogTitle>
             <DialogDescription>
-              Name and owner for “{workspace.name}”. The URL slug follows the name
-              automatically. Suspended workspaces can be edited too.
+              Name and owner for “{workspace.name}”. The URL slug follows the name automatically.
+              Suspended workspaces can be edited too.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={(e) => void saveEdit(e)} className="flex flex-col gap-4">
@@ -233,8 +233,8 @@ export function WorkspaceAdminActions({
               />
               {slugWillChange ? (
                 <p className="mt-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
-                  URL slug will change from /{workspace.slug} to /{derivedSlug} — widget
-                  embeds and links using the old slug will break.
+                  URL slug will change from /{workspace.slug} to /{derivedSlug} — widget embeds and
+                  links using the old slug will break.
                 </p>
               ) : null}
             </div>
@@ -288,10 +288,10 @@ export function WorkspaceAdminActions({
           <AlertDialogHeader>
             <AlertDialogTitle>Suspend {workspace.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Members immediately lose access to this workspace, its channels stop processing
-              and sending messages, and automation and AI turn off. Other workspaces in the
-              organization are unaffected. All data is kept, members and channels still count
-              toward plan limits while suspended, and you can resume anytime.
+              Members immediately lose access to this workspace, its channels stop processing and
+              sending messages, and automation and AI turn off. Other workspaces in the organization
+              are unaffected. All data is kept, members and channels still count toward plan limits
+              while suspended, and you can resume anytime.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <form

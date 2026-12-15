@@ -13,11 +13,22 @@ import {
   Users,
   Wallet,
 } from "lucide-react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { AvatarWithBadge } from "@/components/avatar-with-badge";
 import { LogoutButton } from "@/components/layout/logout-button";
+import {
+  auditOptions,
+  organizationsPageOptions,
+  overviewOptions,
+  plansOptions,
+  subscriptionsPageOptions,
+  usagePageOptions,
+  usersPageOptions,
+  workspacesPageOptions,
+} from "@/features/admin/admin-queries";
 import { cn } from "@/lib/utils";
 
 /**
@@ -37,8 +48,33 @@ const NAV_ITEMS = [
   { href: "/admin/audit", label: "Audit log", icon: ScrollText, phase: null },
 ] as const;
 
+/**
+ * Hover/focus prefetch per nav item: warm page 1 (or the area's
+ * single query) in the React Query cache so the click lands on data,
+ * not a skeleton. Keys/params come from admin-queries, matching what
+ * each manager requests first. Audit has no client query — skipped.
+ * Prefetch failures are swallowed by React Query; the page itself
+ * surfaces any real error on mount.
+ */
+const PREFETCH_BY_HREF: Record<string, (queryClient: QueryClient) => Promise<void>> = {
+  "/admin": (queryClient) => queryClient.prefetchQuery(overviewOptions()),
+  "/admin/organizations": (queryClient) => queryClient.prefetchQuery(organizationsPageOptions()),
+  "/admin/users": (queryClient) => queryClient.prefetchQuery(usersPageOptions()),
+  "/admin/workspaces": (queryClient) => queryClient.prefetchQuery(workspacesPageOptions()),
+  "/admin/plans": (queryClient) => queryClient.prefetchQuery(plansOptions()),
+  "/admin/subscriptions": (queryClient) => queryClient.prefetchQuery(subscriptionsPageOptions()),
+  "/admin/audit": (queryClient) => queryClient.prefetchQuery(auditOptions()),
+  "/admin/usage": (queryClient) => queryClient.prefetchQuery(usagePageOptions()),
+};
+
 export function AdminSidebar({ admin }: { admin: { name: string; email: string } }) {
   const pathname = usePathname();
+  const queryClient = useQueryClient();
+
+  function prefetch(href: string) {
+    const runPrefetch = PREFETCH_BY_HREF[href];
+    if (runPrefetch) void runPrefetch(queryClient);
+  }
   return (
     <aside className="bg-sidebar text-sidebar-foreground flex w-full shrink-0 flex-col border-b md:sticky md:top-0 md:h-screen md:w-64 md:border-r md:border-b-0">
       <div className="flex h-14 items-center gap-2 border-b px-4">
@@ -81,6 +117,8 @@ export function AdminSidebar({ admin }: { admin: { name: string; email: string }
             <Link
               key={item.href}
               href={item.href}
+              onMouseEnter={() => prefetch(item.href)}
+              onFocus={() => prefetch(item.href)}
               className={cn(
                 "relative flex shrink-0 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors",
                 active

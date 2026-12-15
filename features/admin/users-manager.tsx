@@ -1,5 +1,6 @@
 "use client";
 
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Eye,
   EyeOff,
@@ -11,7 +12,7 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import { PaginationBar } from "@/components/pagination-bar";
 import {
@@ -27,6 +28,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { adminKeys, fetchAdminJson, invalidateAdminQueries } from "@/features/admin/admin-queries";
+import { AdminTableSkeleton } from "@/features/admin/admin-skeletons";
+import { useServerList } from "@/features/admin/use-server-list";
 
 export type WorkspaceRole = "OWNER" | "ADMIN" | "AGENT" | "VIEWER";
 
@@ -45,14 +49,6 @@ export interface AdminUserRow {
 
 const PAGE_SIZE = 20;
 const SEARCH_DEBOUNCE_MS = 300;
-
-export interface AdminUsersPageData {
-  items: AdminUserRow[];
-  total: number;
-  page: number;
-  pageSize: number;
-  totalPages: number;
-}
 
 interface AdminUserApiRow extends Omit<AdminUserRow, "createdLabel"> {
   createdAt: string;
@@ -84,10 +80,7 @@ const ROLE_LABEL: Record<WorkspaceRole, string> = {
   VIEWER: "Viewer",
 };
 
-const ROLE_BADGE_VARIANT: Record<
-  WorkspaceRole,
-  "info" | "secondary" | "muted" | "outline"
-> = {
+const ROLE_BADGE_VARIANT: Record<WorkspaceRole, "info" | "secondary" | "muted" | "outline"> = {
   OWNER: "info",
   ADMIN: "secondary",
   AGENT: "muted",
@@ -146,22 +139,18 @@ function UserCell({ user }: { user: AdminUserRow }) {
  *
  * Layout: New user form, then Platform admins (their own section —
  * they never appear in All users, and are not deletable there:
- * revoke first), then All users as a table. All users is
- * SERVER-paginated (20/page): search (debounced 300ms), workspace-
- * role filter, and paging fetch GET /api/admin/users, so thousands
- * of accounts never load at once. Grant/revoke/delete require the
+ * revoke first), then All users as a table. Data loads client-side
+ * via React Query: platform admins whole from
+ * GET /api/admin/users/platform-admins; All users SERVER-paginated
+ * (20/page) via GET /api/admin/users — search (debounced 300ms),
+ * workspace-role filter, and paging fetch one page, so thousands
+ * of accounts never load at once. Mutations invalidate the users
+ * queries. Grant/revoke/delete require the
  * acting superadmin's own password, verified server-side, and email
  * the affected user (failure is reported, never blocks the action).
  */
-export function UsersManager({
-  initialPlatformAdmins,
-  initialPage,
-  currentAdminId,
-}: {
-  initialPlatformAdmins: AdminUserRow[];
-  initialPage: AdminUsersPageData;
-  currentAdminId: string;
-}) {
+export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
+  const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
@@ -171,18 +160,41 @@ export function UsersManager({
   const [rowError, setRowError] = useState<string | null>(null);
   const [rowNotice, setRowNotice] = useState<string | null>(null);
 
-  const [platformAdmins, setPlatformAdmins] = useState(initialPlatformAdmins);
-  const [items, setItems] = useState(initialPage.items);
-  const [total, setTotal] = useState(initialPage.total);
-  const [totalAll, setTotalAll] = useState(initialPage.total);
-  const [totalPages, setTotalPages] = useState(initialPage.totalPages);
-  const [page, setPage] = useState(initialPage.page);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<WorkspaceRole | "ALL">("ALL");
+  // Unfiltered user count for the header/"X of Y" line — remembered
+  // from the last unfiltered page while a filter is active.
+  const [totalAll, setTotalAll] = useState(0);
+
+  const platformAdminsQuery = useQuery({
+    queryKey: adminKeys.platformAdmins,
+    queryFn: () =>
+      fetchAdminJson<{ items: AdminUserApiRow[] }>(
+        "/api/admin/users/platform-admins",
+        "Could not load platform admins.",
+      ),
+  });
+  const platformAdmins = (platformAdminsQuery.data?.items ?? []).map(toRow);
+
+  const {
+    items: apiItems,
+    total,
+    totalPages,
+    page,
+    setPage,
+    loading,
+    initialLoading,
+    fetching,
+    loadError,
+    retry,
+  } = useServerList<AdminUserApiRow>({
+    endpoint: "/api/admin/users",
+    queryKey: ["admin", "users"],
+    params: { search: debouncedSearch.trim() || undefined, role: roleFilter },
+    errorMessage: "Could not load users.",
+  });
+  const items = apiItems.map(toRow);
 
   const [adminTarget, setAdminTarget] = useState<{
     user: AdminUserRow;
@@ -200,8 +212,7 @@ export function UsersManager({
   const [deletePending, setDeletePending] = useState(false);
 
   const filtersActive = debouncedSearch.trim() !== "" || roleFilter !== "ALL";
-  const requestSequence = useRef(0);
-  const firstRender = useRef(true);
+  const totalAllDisplay = !filtersActive && !initialLoading ? total : totalAll;
 
   // Debounce search typing into one server request.
   useEffect(() => {
@@ -210,59 +221,13 @@ export function UsersManager({
       setPage(1);
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, setPage]);
 
-  const fetchPage = useCallback(
-    async (targetPage: number) => {
-      const sequence = ++requestSequence.current;
-      setLoading(true);
-      setLoadError(null);
-      try {
-        const params = new URLSearchParams({
-          page: String(targetPage),
-          pageSize: String(PAGE_SIZE),
-          role: roleFilter,
-        });
-        if (debouncedSearch.trim()) params.set("search", debouncedSearch.trim());
-        const res = await fetch(`/api/admin/users?${params.toString()}`);
-        if (sequence !== requestSequence.current) return;
-        const data = (await res.json().catch(() => null)) as {
-          items?: AdminUserApiRow[];
-          total?: number;
-          page?: number;
-          totalPages?: number;
-          error?: { message?: string };
-        } | null;
-        if (!res.ok || !data?.items) {
-          throw new Error(data?.error?.message ?? "Could not load users.");
-        }
-        setItems(data.items.map(toRow));
-        setTotal(data.total ?? 0);
-        setTotalPages(data.totalPages ?? 1);
-        setPage(data.page ?? targetPage);
-        if (!debouncedSearch.trim() && roleFilter === "ALL") {
-          setTotalAll(data.total ?? 0);
-        }
-      } catch (error) {
-        if (sequence !== requestSequence.current) return;
-        setLoadError(
-          error instanceof Error ? error.message : "Could not load users.",
-        );
-      } finally {
-        if (sequence === requestSequence.current) setLoading(false);
-      }
-    },
-    [debouncedSearch, roleFilter],
-  );
-
-  useEffect(() => {
-    // First page already arrived with the server render.
-    if (firstRender.current) {
-      firstRender.current = false;
-      return;
-    }
-    void fetchPage(page);
-  }, [fetchPage, page]);
+  // Remember the unfiltered total for the header while a filter is
+  // active (render-phase adjustment — no effect needed).
+  if (!filtersActive && !fetching && !loadError && totalAll !== total) {
+    setTotalAll(total);
+  }
 
   function clearFilters() {
     setSearch("");
@@ -290,28 +255,23 @@ export function UsersManager({
     );
     setName("");
     setEmail("");
-    // Show the new account: reset filters and reload page 1 (the
-    // fetch effect refetches if filters/page changed; force it here
-    // for the already-unfiltered page-1 case).
-    const wasFiltered = filtersActive || page !== 1;
+    // Show the new account: reset filters to page 1 and refetch.
     clearFilters();
-    if (!wasFiltered) void fetchPage(1);
+    void invalidateAdminQueries(queryClient, "users", "overview");
   }
 
   async function resendSetPassword(user: AdminUserRow) {
     setRowError(null);
     setRowNotice(null);
     setRowPending(user.id);
-    const { error } = await requestJson(
-      `/api/admin/users/${user.id}/resend-set-password`,
-      "POST",
-    );
+    const { error } = await requestJson(`/api/admin/users/${user.id}/resend-set-password`, "POST");
     setRowPending(null);
     if (error) {
       setRowError(error);
       return;
     }
     setRowNotice(`Set-password email resent to ${user.email}.`);
+    void invalidateAdminQueries(queryClient, "users");
   }
 
   function openAdminDialog(user: AdminUserRow, action: "grant" | "revoke") {
@@ -335,8 +295,7 @@ export function UsersManager({
       setAdminError(error);
       return;
     }
-    const emailSent =
-      (data?.user as { emailSent?: boolean } | undefined)?.emailSent !== false;
+    const emailSent = (data?.user as { emailSent?: boolean } | undefined)?.emailSent !== false;
     const target = adminTarget.user;
     setRowError(null);
     setRowNotice(
@@ -344,14 +303,12 @@ export function UsersManager({
         ? `${target.name} is now a platform admin.${emailSent ? ` A notification email was sent to ${target.email}.` : " The notification email could not be sent."}`
         : `Platform admin revoked for ${target.name}.${emailSent ? ` A notification email was sent to ${target.email}.` : " The notification email could not be sent."}`,
     );
-    if (adminTarget.action === "grant") {
-      setPlatformAdmins((prev) => [...prev, { ...target, isPlatformAdmin: true }]);
-    } else {
-      setPlatformAdmins((prev) => prev.filter((user) => user.id !== target.id));
-    }
     setAdminTarget(null);
     setAdminPassword("");
-    void fetchPage(page);
+    // The user moves between the Platform admins and All users
+    // sections — the "users" scope covers both queries (the
+    // platform-admins key is nested under it), plus overview counts.
+    void invalidateAdminQueries(queryClient, "users", "overview");
   }
 
   function openDeleteDialog(user: AdminUserRow) {
@@ -383,7 +340,8 @@ export function UsersManager({
     setDeleteTarget(null);
     setDeletePassword("");
     // Refetch; if this was the last row of a later page, step back.
-    void fetchPage(items.length === 1 && page > 1 ? page - 1 : page);
+    if (items.length === 1 && page > 1) setPage(page - 1);
+    void invalidateAdminQueries(queryClient, "users", "overview");
   }
 
   return (
@@ -445,13 +403,34 @@ export function UsersManager({
         <div className="border-b px-4 py-3 sm:px-5">
           <h3 className="flex items-center gap-2 text-sm font-semibold">
             <ShieldCheck className="size-4 text-indigo-600 dark:text-indigo-300" />
-            Platform admins ({platformAdmins.length})
+            Platform admins
+            {platformAdminsQuery.isPending || platformAdminsQuery.isError
+              ? ""
+              : ` (${platformAdmins.length})`}
           </h3>
           <p className="text-muted-foreground mt-0.5 text-xs">
             Full access to every customer, subscription, and invoice in this console.
           </p>
         </div>
-        {platformAdmins.length === 0 ? (
+        {platformAdminsQuery.isPending ? (
+          <AdminTableSkeleton />
+        ) : platformAdminsQuery.isError ? (
+          <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
+            <p className="text-destructive text-sm" role="alert">
+              {platformAdminsQuery.error instanceof Error
+                ? platformAdminsQuery.error.message
+                : "Could not load platform admins."}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void platformAdminsQuery.refetch()}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : platformAdmins.length === 0 ? (
           <p className="text-muted-foreground px-4 py-10 text-center text-sm">
             No platform admins.
           </p>
@@ -511,7 +490,9 @@ export function UsersManager({
 
       <section className="bg-card rounded-2xl border" aria-label="All users">
         <div className="flex flex-col gap-3 border-b px-4 py-3 sm:px-5">
-          <h3 className="text-sm font-semibold">All users ({totalAll})</h3>
+          <h3 className="text-sm font-semibold">
+            All users{initialLoading || loadError ? "" : ` (${totalAllDisplay})`}
+          </h3>
           <div className="flex flex-wrap items-center gap-3">
             <div className="relative min-w-56 flex-1 sm:max-w-xs">
               <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
@@ -556,7 +537,9 @@ export function UsersManager({
               </button>
             ))}
             <span className="text-muted-foreground ml-auto text-xs tabular-nums">
-              {loading ? "Loading…" : `${total} of ${totalAll} user${totalAll === 1 ? "" : "s"}`}
+              {loading
+                ? "Loading…"
+                : `${total} of ${totalAllDisplay} user${totalAllDisplay === 1 ? "" : "s"}`}
             </span>
           </div>
         </div>
@@ -566,22 +549,17 @@ export function UsersManager({
             <p className="text-destructive text-sm" role="alert">
               {loadError}
             </p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void fetchPage(page)}
-            >
+            <Button type="button" variant="outline" size="sm" onClick={() => void retry()}>
               Retry
             </Button>
           </div>
-        ) : totalAll === 0 && !filtersActive ? (
+        ) : initialLoading ? (
+          <AdminTableSkeleton />
+        ) : total === 0 && !filtersActive ? (
           <p className="text-muted-foreground px-4 py-10 text-center text-sm">No users yet.</p>
         ) : items.length === 0 && !loading ? (
           <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
-            <p className="text-muted-foreground text-sm">
-              No users match this search and filters.
-            </p>
+            <p className="text-muted-foreground text-sm">No users match this search and filters.</p>
             <Button type="button" variant="outline" size="sm" onClick={clearFilters}>
               Clear filters
             </Button>
@@ -664,8 +642,8 @@ export function UsersManager({
                     <>No users</>
                   ) : (
                     <>
-                      Showing {(page - 1) * PAGE_SIZE + 1}–
-                      {Math.min(page * PAGE_SIZE, total)} of {total} user
+                      Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)} of{" "}
+                      {total} user
                       {total === 1 ? "" : "s"}
                     </>
                   )
@@ -697,16 +675,16 @@ export function UsersManager({
             <AlertDialogDescription>
               {adminTarget?.action === "grant" ? (
                 <>
-                  {adminTarget.user.name} ({adminTarget.user.email}) will get full access to
-                  this admin console — every customer organization, workspace, subscription,
-                  and invoice, including billing and deletion actions. Only grant this to
-                  someone you fully trust.
+                  {adminTarget.user.name} ({adminTarget.user.email}) will get full access to this
+                  admin console — every customer organization, workspace, subscription, and invoice,
+                  including billing and deletion actions. Only grant this to someone you fully
+                  trust.
                 </>
               ) : (
                 <>
-                  {adminTarget?.user.name} ({adminTarget?.user.email}) will immediately lose
-                  access to this admin console and every customer in it. Their own workspace
-                  access is unaffected. You can grant it again later.
+                  {adminTarget?.user.name} ({adminTarget?.user.email}) will immediately lose access
+                  to this admin console and every customer in it. Their own workspace access is
+                  unaffected. You can grant it again later.
                 </>
               )}
             </AlertDialogDescription>
@@ -785,13 +763,11 @@ export function UsersManager({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {deleteTarget?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              This permanently deletes the account {deleteTarget?.name} (
-              {deleteTarget?.email}) — their sign-in, sessions, and workspace
-              memberships are removed and cannot be restored. Messages they sent
-              remain in conversations without an author. If they are the sole
-              owner of a workspace, transfer ownership first (workspace Edit) —
-              the delete will be blocked until then. A notification email is
-              sent to {deleteTarget?.email}.
+              This permanently deletes the account {deleteTarget?.name} ({deleteTarget?.email}) —
+              their sign-in, sessions, and workspace memberships are removed and cannot be restored.
+              Messages they sent remain in conversations without an author. If they are the sole
+              owner of a workspace, transfer ownership first (workspace Edit) — the delete will be
+              blocked until then. A notification email is sent to {deleteTarget?.email}.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <form

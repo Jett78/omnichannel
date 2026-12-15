@@ -236,11 +236,20 @@ async function main() {
     cookie,
   );
   check("subscriptions status=NO_PLAN → 10", subsNoPlan.json?.total === 10);
+  // Detail data is client-fetched via React Query now: the page is a
+  // shell and the direct-fetch API carries the org.
   const detail = await request("GET", `/admin/subscriptions/${orgIds[0]}`, cookie);
+  const detailApi = await request(
+    "GET",
+    `/api/admin/subscriptions/detail/${orgIds[0]}`,
+    cookie,
+  );
   check(
     "subscription detail page renders (direct fetch)",
-    detail.status === 200 && detail.text.includes(`${PREFIX} Org 00`),
-    `status ${detail.status}`,
+    detail.status === 200 &&
+      detailApi.status === 200 &&
+      detailApi.json?.detail?.organization?.name === `${PREFIX} Org 00`,
+    `page ${detail.status} api ${detailApi.status}`,
   );
 
   // ── Usage ─────────────────────────────────────────────────────────

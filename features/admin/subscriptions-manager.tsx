@@ -3,7 +3,8 @@
 import { Building2, ChevronRight, Search, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 import { PaginationBar } from "@/components/pagination-bar";
 import { Badge } from "@/components/ui/badge";
@@ -11,12 +12,16 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  invalidateAdminQueries,
+  SUBSCRIPTIONS_DEFAULT_PARAMS,
+} from "@/features/admin/admin-queries";
+import { AdminTableSkeleton } from "@/features/admin/admin-skeletons";
 import { adminFetch, formatLimit, formatNpr } from "@/features/admin/plan-format";
 import {
   ADMIN_PAGE_SIZE,
   SEARCH_DEBOUNCE_MS,
   useServerList,
-  type ServerListPageData,
 } from "@/features/admin/use-server-list";
 import { ENTITLEMENT_KEYS, ENTITLEMENT_REGISTRY, QUANTITY_KEYS } from "@/lib/entitlements-registry";
 
@@ -166,12 +171,9 @@ export function toSubscriptionSummaryRow(
  * row for the full detail page. Status filter chips + lifecycle
  * sweep live here; everything else is inside the detail.
  */
-export function SubscriptionsTable({
-  initialPage,
-}: {
-  initialPage: ServerListPageData<AdminSubscriptionSummaryRow>;
-}) {
+export function SubscriptionsTable() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [filter, setFilter] = useState<string>("ALL");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -183,13 +185,24 @@ export function SubscriptionsTable({
 
   // SERVER-paginated (20/page): search + status filter run in the
   // database; usage is computed for the page's organizations only.
+  // Stable mapper: useServerList runs it in React Query `select`
+  // over the raw cached response (shared with the sidebar prefetch).
+  const mapItem = useCallback(
+    (row: AdminSubscriptionSummaryRow) =>
+      toSubscriptionSummaryRow(row as unknown as AdminSubscriptionSummaryApiRow),
+    [],
+  );
   const list = useServerList<AdminSubscriptionSummaryRow>({
     endpoint: "/api/admin/subscriptions",
-    initial: initialPage,
-    params: { search: debouncedSearch.trim() || undefined, status: filter },
-    mapItem: (row) =>
-      toSubscriptionSummaryRow(row as unknown as AdminSubscriptionSummaryApiRow),
+    // Initial params match SUBSCRIPTIONS_DEFAULT_PARAMS (search
+    // hashes away when undefined) so the sidebar prefetch hits.
+    params: {
+      search: debouncedSearch.trim() || undefined,
+      status: filter === "ALL" ? SUBSCRIPTIONS_DEFAULT_PARAMS.status : filter,
+    },
+    mapItem,
     errorMessage: "Could not load subscriptions.",
+    queryKey: ["admin", "subscriptions"],
   });
   const { setPage } = list;
   const visible = list.items;
@@ -224,7 +237,9 @@ export function SubscriptionsTable({
               .map((t) => `${t.organizationName}: ${t.from} → ${t.to}`)
               .join(", ")}`,
       );
-      list.reload();
+      // Transitions change statuses, usage enforcement and the
+      // overview attention counts — invalidate all three areas.
+      void invalidateAdminQueries(queryClient, "subscriptions", "usage", "overview");
     } catch {
       setError("Lifecycle run failed — network error");
     } finally {
@@ -282,9 +297,7 @@ export function SubscriptionsTable({
           </Button>
         ) : null}
         <span className="text-muted-foreground ml-auto text-xs tabular-nums">
-          {list.loading
-            ? "Loading…"
-            : `${list.total} organization${list.total === 1 ? "" : "s"}`}
+          {list.loading ? "Loading…" : `${list.total} organization${list.total === 1 ? "" : "s"}`}
         </span>
       </div>
 
@@ -304,7 +317,10 @@ export function SubscriptionsTable({
           <button
             key={value}
             type="button"
-            onClick={() => { setFilter(value); setPage(1); }}
+            onClick={() => {
+              setFilter(value);
+              setPage(1);
+            }}
             className={
               filter === value
                 ? "bg-indigo-600 rounded-full px-3 py-1 text-xs font-medium text-white"
@@ -316,109 +332,116 @@ export function SubscriptionsTable({
         ))}
       </div>
 
-      <section className={`bg-card overflow-hidden rounded-2xl border ${list.loading ? "opacity-60" : ""}`} aria-label="Subscriptions">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-sm">
-            <thead>
-              <tr className="bg-muted/30 text-muted-foreground border-b text-left text-xs">
-                <th className="px-4 py-2.5 font-medium sm:px-5">Organization</th>
-                <th className="px-3 py-2.5 font-medium">Plan</th>
-                <th className="px-3 py-2.5 font-medium">Status</th>
-                <th className="px-3 py-2.5 font-medium">Enforcement</th>
-                <th className="px-3 py-2.5 font-medium">Period / trial end</th>
-                <th className="px-3 py-2.5 font-medium">Usage</th>
-                <th className="px-3 py-2.5 font-medium">Billing</th>
-                <th className="px-3 py-2.5" aria-label="Open" />
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {visible.map((row) => {
-                const org = row.organization;
-                const sub = row.subscription;
-                return (
-                  <tr
-                    key={org.id}
-                    className="hover:bg-muted/30 cursor-pointer"
-                    onClick={() => router.push(`/admin/subscriptions/${org.id}`)}
-                  >
-                    <td className="px-4 py-3 sm:px-5">
-                      <span className="flex items-center gap-2.5">
-                        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-300">
-                          <Building2 className="size-4" />
-                        </span>
-                        <span className="min-w-0">
-                          <Link
-                            href={`/admin/subscriptions/${org.id}`}
-                            className="block truncate font-medium hover:underline"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {org.name}
-                          </Link>
-                          <span className="text-muted-foreground block truncate font-mono text-xs">
-                            /{org.slug}
+      {list.initialLoading ? (
+        <AdminTableSkeleton />
+      ) : (
+        <section
+          className={`bg-card overflow-hidden rounded-2xl border ${list.loading ? "opacity-60" : ""}`}
+          aria-label="Subscriptions"
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px] text-sm">
+              <thead>
+                <tr className="bg-muted/30 text-muted-foreground border-b text-left text-xs">
+                  <th className="px-4 py-2.5 font-medium sm:px-5">Organization</th>
+                  <th className="px-3 py-2.5 font-medium">Plan</th>
+                  <th className="px-3 py-2.5 font-medium">Status</th>
+                  <th className="px-3 py-2.5 font-medium">Enforcement</th>
+                  <th className="px-3 py-2.5 font-medium">Period / trial end</th>
+                  <th className="px-3 py-2.5 font-medium">Usage</th>
+                  <th className="px-3 py-2.5 font-medium">Billing</th>
+                  <th className="px-3 py-2.5" aria-label="Open" />
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {visible.map((row) => {
+                  const org = row.organization;
+                  const sub = row.subscription;
+                  return (
+                    <tr
+                      key={org.id}
+                      className="hover:bg-muted/30 cursor-pointer"
+                      onClick={() => router.push(`/admin/subscriptions/${org.id}`)}
+                    >
+                      <td className="px-4 py-3 sm:px-5">
+                        <span className="flex items-center gap-2.5">
+                          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-300">
+                            <Building2 className="size-4" />
+                          </span>
+                          <span className="min-w-0">
+                            <Link
+                              href={`/admin/subscriptions/${org.id}`}
+                              className="block truncate font-medium hover:underline"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {org.name}
+                            </Link>
+                            <span className="text-muted-foreground block truncate font-mono text-xs">
+                              /{org.slug}
+                            </span>
                           </span>
                         </span>
-                      </span>
-                    </td>
-                    <td className="px-3 py-3">
-                      {sub ? (
-                        <span className="font-medium">
-                          {sub.plan.name}
-                          <span className="text-muted-foreground block text-xs">
-                            {sub.billingInterval === "YEAR" ? "Yearly" : "Monthly"}
-                            {sub.pendingPlanId ? " · change scheduled" : ""}
+                      </td>
+                      <td className="px-3 py-3">
+                        {sub ? (
+                          <span className="font-medium">
+                            {sub.plan.name}
+                            <span className="text-muted-foreground block text-xs">
+                              {sub.billingInterval === "YEAR" ? "Yearly" : "Monthly"}
+                              {sub.pendingPlanId ? " · change scheduled" : ""}
+                            </span>
                           </span>
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-3">
-                      {sub ? (
-                        <Badge variant={statusBadgeVariant(sub.status)}>{sub.status}</Badge>
-                      ) : (
-                        <Badge variant="warning">No plan</Badge>
-                      )}
-                    </td>
-                    <td className="px-3 py-3">
-                      {sub ? <Badge variant="muted">{sub.enforcementMode}</Badge> : "—"}
-                    </td>
-                    <td className="text-muted-foreground px-3 py-3 whitespace-nowrap tabular-nums">
-                      {sub?.trialEndsAtLabel
-                        ? `Trial ${sub.trialEndsAtLabel}`
-                        : (sub?.currentPeriodEndLabel ?? "—")}
-                    </td>
-                    <td className="text-muted-foreground px-3 py-3 whitespace-nowrap tabular-nums">
-                      {usageLabel(row.usageSummary.seats, row.usageSummary.seatsLimit)} seats ·{" "}
-                      {usageLabel(row.usageSummary.channels, row.usageSummary.channelsLimit)}{" "}
-                      channels
-                    </td>
-                    <td className="px-3 py-3 whitespace-nowrap">
-                      {row.openInvoiceCount > 0 ? (
-                        <span className="font-medium text-amber-600 dark:text-amber-400">
-                          {row.openInvoiceCount} open · {formatNpr(row.openInvoiceTotal)}
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">No open invoices</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-3">
-                      <ChevronRight className="text-muted-foreground size-4" />
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3">
+                        {sub ? (
+                          <Badge variant={statusBadgeVariant(sub.status)}>{sub.status}</Badge>
+                        ) : (
+                          <Badge variant="warning">No plan</Badge>
+                        )}
+                      </td>
+                      <td className="px-3 py-3">
+                        {sub ? <Badge variant="muted">{sub.enforcementMode}</Badge> : "—"}
+                      </td>
+                      <td className="text-muted-foreground px-3 py-3 whitespace-nowrap tabular-nums">
+                        {sub?.trialEndsAtLabel
+                          ? `Trial ${sub.trialEndsAtLabel}`
+                          : (sub?.currentPeriodEndLabel ?? "—")}
+                      </td>
+                      <td className="text-muted-foreground px-3 py-3 whitespace-nowrap tabular-nums">
+                        {usageLabel(row.usageSummary.seats, row.usageSummary.seatsLimit)} seats ·{" "}
+                        {usageLabel(row.usageSummary.channels, row.usageSummary.channelsLimit)}{" "}
+                        channels
+                      </td>
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        {row.openInvoiceCount > 0 ? (
+                          <span className="font-medium text-amber-600 dark:text-amber-400">
+                            {row.openInvoiceCount} open · {formatNpr(row.openInvoiceTotal)}
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">No open invoices</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3">
+                        <ChevronRight className="text-muted-foreground size-4" />
+                      </td>
+                    </tr>
+                  );
+                })}
+                {visible.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="text-muted-foreground px-4 py-10 text-center">
+                      No organizations match this search and filter.
                     </td>
                   </tr>
-                );
-              })}
-              {visible.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="text-muted-foreground px-4 py-10 text-center">
-                    No organizations match this search and filter.
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       <PaginationBar
         page={list.page}
@@ -450,6 +473,7 @@ export function SubscriptionDetailManager({
   publishedPlans: PublishedPlanOption[];
 }) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [assignDrafts, setAssignDrafts] = useState<
@@ -476,7 +500,7 @@ export function SubscriptionDetailManager({
       setError(failure);
       return false;
     }
-    router.refresh();
+    invalidateAdminQueries(queryClient, "subscriptions", "usage", "billing", "overview", "organizations");
     return true;
   }
 
