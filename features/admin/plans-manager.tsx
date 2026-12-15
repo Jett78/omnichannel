@@ -1,8 +1,19 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, ArchiveRestore, Copy, Pencil, Plus, Trash2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import {
+  Archive,
+  ArchiveRestore,
+  Check,
+  CircleAlert,
+  Copy,
+  Layers,
+  Minus,
+  Pencil,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { useState, type FormEvent, type ReactNode } from "react";
 
 import {
   AlertDialog,
@@ -22,7 +33,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { adminKeys, fetchAdminJson, invalidateAdminQueries } from "@/features/admin/admin-queries";
 import { AdminCardsSkeleton } from "@/features/admin/admin-skeletons";
-import { adminFetch, formatLimit, formatNpr } from "@/features/admin/plan-format";
+import { adminFetch, formatLimit, formatNpr, planStatusLabel } from "@/features/admin/plan-format";
 import {
   ENTITLEMENT_REGISTRY,
   FEATURE_KEYS,
@@ -46,7 +57,35 @@ export interface AdminPlanRow {
   historyCount: number;
 }
 
-const selectClass = "border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm";
+const selectClass =
+  "border-input bg-background focus-visible:border-ring focus-visible:ring-ring/50 mt-1.5 h-9 w-full rounded-md border px-3 text-sm shadow-none outline-none focus-visible:ring-[3px]";
+
+function priceLabel(amount: number): string {
+  return amount === 0 ? "Free" : formatNpr(amount);
+}
+
+function discountPercent(amount: number, compareAt: number | null): number | null {
+  if (!compareAt || compareAt <= amount || amount <= 0) return null;
+  return Math.round((1 - amount / compareAt) * 100);
+}
+
+function EditSection({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="border-t pt-4 first:border-t-0 first:pt-0">
+      <h4 className="text-sm font-semibold tracking-tight">{title}</h4>
+      <p className="text-muted-foreground mt-0.5 text-xs">{description}</p>
+      <div className="mt-3">{children}</div>
+    </section>
+  );
+}
 
 /**
  * Plans: editable in place (entitlement changes apply to current
@@ -153,35 +192,39 @@ export function PlansManager() {
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5">
       {error ? (
-        <p className="border-destructive/40 bg-destructive/5 text-destructive rounded-lg border px-4 py-3 text-sm">
+        <p
+          role="alert"
+          className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-xl border px-4 py-3 text-sm"
+        >
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
           {error}
         </p>
       ) : null}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Create draft plan</CardTitle>
-          <CardDescription>
-            Clone an existing plan to start from its prices and limits, or start blank. Plans can
-            also be edited in place below.
+      <Card className="gap-4 rounded-xl py-5">
+        <CardHeader className="px-5">
+          <CardTitle className="text-sm">Create draft plan</CardTitle>
+          <CardDescription className="text-xs">
+            Clone an existing plan to start from its prices and limits, or start blank. Drafts are
+            not assignable until published.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <form onSubmit={createPlan} className="flex flex-wrap items-end gap-3">
-            <div className="min-w-40 flex-1">
+        <CardContent className="px-5">
+          <form onSubmit={createPlan} className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto]">
+            <div className="min-w-0">
               <Label htmlFor="plan-name">Name</Label>
               <Input
                 id="plan-name"
-                className="mt-1.5"
-                placeholder="Starter"
+                className="mt-1.5 shadow-none"
+                placeholder="e.g. Starter"
                 value={createForm.name}
                 onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
                 required
               />
             </div>
-            <div className="min-w-56 flex-1">
+            <div className="min-w-0">
               <Label htmlFor="plan-clone">Clone from</Label>
               <select
                 id="plan-clone"
@@ -189,16 +232,16 @@ export function PlansManager() {
                 value={createForm.cloneFromPlanId}
                 onChange={(e) => setCreateForm({ ...createForm, cloneFromPlanId: e.target.value })}
               >
-                <option value="">Blank (registry defaults)</option>
+                <option value="">Blank (standard limits)</option>
                 {plans.map((plan) => (
                   <option key={plan.id} value={plan.id}>
-                    {plan.name} (v{plan.version}, {plan.status.toLowerCase()})
+                    {plan.name} (v{plan.version}, {planStatusLabel(plan.status).toLowerCase()})
                   </option>
                 ))}
               </select>
             </div>
-            <Button type="submit" disabled={pending === "create"}>
-              <Plus className="size-4" /> Create draft
+            <Button type="submit" className="shadow-none" disabled={pending === "create"}>
+              <Plus className="size-4" /> {pending === "create" ? "Creating…" : "Create draft"}
             </Button>
           </form>
         </CardContent>
@@ -207,7 +250,8 @@ export function PlansManager() {
       {plansQuery.isPending ? (
         <AdminCardsSkeleton />
       ) : plansQuery.isError ? (
-        <div className="bg-card flex flex-col items-center gap-3 rounded-2xl border px-4 py-10 text-center">
+        <div className="bg-card flex flex-col items-center gap-3 rounded-xl border px-4 py-10 text-center">
+          <CircleAlert className="text-destructive size-5" aria-hidden />
           <p className="text-destructive text-sm" role="alert">
             {plansQuery.error instanceof Error ? plansQuery.error.message : "Could not load plans."}
           </p>
@@ -215,9 +259,28 @@ export function PlansManager() {
             type="button"
             variant="outline"
             size="sm"
+            className="shadow-none"
             onClick={() => void plansQuery.refetch()}
           >
             Retry
+          </Button>
+        </div>
+      ) : plans.length === 0 ? (
+        <div className="bg-card flex flex-col items-center gap-2 rounded-xl border px-4 py-10 text-center">
+          <Layers className="text-muted-foreground size-5" aria-hidden />
+          <p className="text-sm font-medium">No plans yet</p>
+          <p className="text-muted-foreground max-w-sm text-sm">
+            Create a draft plan above, set its prices and limits, then publish it to assign it to
+            organizations.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mt-1 shadow-none"
+            onClick={() => document.getElementById("plan-name")?.focus()}
+          >
+            Name a new plan
           </Button>
         </div>
       ) : (
@@ -225,12 +288,17 @@ export function PlansManager() {
           {plans.filter((plan) => plan.status !== "ARCHIVED").map((plan) => renderPlan(plan))}
           {plans.some((plan) => plan.status === "ARCHIVED") ? (
             <>
-              <h3 className="text-muted-foreground flex items-center gap-2 text-sm font-semibold">
-                <Archive className="size-4" /> Archived plans
-                <span className="text-xs font-normal">
-                  — hidden from assignment, existing subscribers keep working
-                </span>
-              </h3>
+              <div className="mt-1">
+                <h3 className="flex items-center gap-2 text-sm font-semibold tracking-tight">
+                  <Archive className="text-muted-foreground size-4" aria-hidden /> Archived plans
+                  <Badge variant="muted">
+                    {plans.filter((plan) => plan.status === "ARCHIVED").length}
+                  </Badge>
+                </h3>
+                <p className="text-muted-foreground mt-0.5 text-xs">
+                  Hidden from new assignments. Existing subscribers keep working.
+                </p>
+              </div>
               {plans.filter((plan) => plan.status === "ARCHIVED").map((plan) => renderPlan(plan))}
             </>
           ) : null}
@@ -279,13 +347,15 @@ export function PlansManager() {
     const year = plan.prices.find((p) => p.interval === "YEAR");
     const month = plan.prices.find((p) => p.interval === "MONTH");
     const editing = editingId === plan.id && draft;
+    const yearDiscount = year ? discountPercent(year.amount, year.compareAtAmount) : null;
+    const monthDiscount = month ? discountPercent(month.amount, month.compareAtAmount) : null;
     return (
-      <Card key={plan.id}>
-        <CardHeader>
+      <Card key={plan.id} className="gap-4 rounded-xl py-5">
+        <CardHeader className="px-5">
           <div className="flex flex-wrap items-center gap-2">
-            <CardTitle>
+            <CardTitle className="text-base tracking-tight">
               {plan.name}{" "}
-              <span className="text-muted-foreground text-sm font-normal">v{plan.version}</span>
+              <span className="text-muted-foreground text-xs font-normal">v{plan.version}</span>
             </CardTitle>
             <Badge
               variant={
@@ -296,50 +366,105 @@ export function PlansManager() {
                     : "muted"
               }
             >
-              {plan.status}
+              {planStatusLabel(plan.status)}
             </Badge>
-            {!plan.isPublic ? <Badge variant="outline">Internal</Badge> : null}
-            <span className="text-muted-foreground ml-auto text-sm">
-              {year ? `${formatNpr(year.amount)}/year` : ""}
-              {month ? ` · ${formatNpr(month.amount)}/month` : ""}
-              {" · "}
+            {!plan.isPublic ? <Badge variant="outline">Internal only</Badge> : null}
+            <span className="text-muted-foreground ml-auto text-xs tabular-nums">
               {plan.subscriberCount} subscriber{plan.subscriberCount === 1 ? "" : "s"}
             </span>
           </div>
-          {plan.description ? <CardDescription>{plan.description}</CardDescription> : null}
+          {plan.description ? (
+            <CardDescription className="text-xs">{plan.description}</CardDescription>
+          ) : null}
         </CardHeader>
-        <CardContent className="flex flex-col gap-4">
+        <CardContent className="flex flex-col gap-4 px-5">
           {!editing ? (
             <>
-              <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-sm md:grid-cols-3">
-                {QUANTITY_KEYS.map((key) => (
-                  <div key={key} className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">{ENTITLEMENT_REGISTRY[key].label}</dt>
-                    <dd className="font-medium">
-                      {formatLimit(key, plan.entitlements[key] ?? null)}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-              <div className="flex flex-wrap gap-1.5">
-                {FEATURE_KEYS.map((key) => (
-                  <Badge
-                    key={key}
-                    variant={plan.entitlements[key] ? "info" : "muted"}
-                    title={ENTITLEMENT_REGISTRY[key].description}
-                  >
-                    {ENTITLEMENT_REGISTRY[key].label}
-                    {plan.entitlements[key] ? "" : " — off"}
-                  </Badge>
-                ))}
+              <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
+                {year ? (
+                  <p className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-xl font-semibold tracking-tight tabular-nums">
+                      {priceLabel(year.amount)}
+                    </span>
+                    <span className="text-muted-foreground text-sm">/ year</span>
+                    {year.compareAtAmount ? (
+                      <span className="text-muted-foreground text-sm tabular-nums line-through">
+                        {formatNpr(year.compareAtAmount)}
+                      </span>
+                    ) : null}
+                    {yearDiscount ? <Badge variant="warning">Save {yearDiscount}%</Badge> : null}
+                  </p>
+                ) : null}
+                {month ? (
+                  <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
+                    <span className="font-medium tabular-nums">{priceLabel(month.amount)}</span>
+                    <span className="text-muted-foreground">/ month</span>
+                    {month.compareAtAmount ? (
+                      <span className="text-muted-foreground tabular-nums line-through">
+                        {formatNpr(month.compareAtAmount)}
+                      </span>
+                    ) : null}
+                    {monthDiscount ? <Badge variant="warning">Save {monthDiscount}%</Badge> : null}
+                  </p>
+                ) : null}
               </div>
-              <div className="flex flex-wrap gap-2">
-                <Button variant="outline" size="sm" onClick={() => startEdit(plan)}>
+              <div className="border-t pt-4">
+                <h4 className="text-muted-foreground text-[11px] font-semibold tracking-wide uppercase">
+                  Limits
+                </h4>
+                <dl className="mt-2.5 grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                  {QUANTITY_KEYS.map((key) => {
+                    const value = plan.entitlements[key] ?? null;
+                    return (
+                      <div key={key} className="flex items-baseline justify-between gap-3">
+                        <dt className="text-muted-foreground min-w-0">
+                          {ENTITLEMENT_REGISTRY[key].label}
+                        </dt>
+                        <dd
+                          className={
+                            value === null
+                              ? "text-primary shrink-0 font-medium"
+                              : "shrink-0 font-medium tabular-nums"
+                          }
+                        >
+                          {formatLimit(key, value)}
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+              </div>
+              <div>
+                <h4 className="text-muted-foreground text-[11px] font-semibold tracking-wide uppercase">
+                  Features
+                </h4>
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {FEATURE_KEYS.map((key) => (
+                    <Badge
+                      key={key}
+                      variant={plan.entitlements[key] ? "info" : "muted"}
+                      title={ENTITLEMENT_REGISTRY[key].description}
+                    >
+                      {plan.entitlements[key] ? <Check aria-hidden /> : <Minus aria-hidden />}
+                      {ENTITLEMENT_REGISTRY[key].label}
+                      {plan.entitlements[key] ? "" : " — off"}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 border-t pt-4">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="shadow-none"
+                  onClick={() => startEdit(plan)}
+                >
                   <Pencil className="size-3.5" /> Edit
                 </Button>
                 {plan.status === "DRAFT" ? (
                   <Button
                     size="sm"
+                    className="shadow-none"
                     disabled={pending === `publish-${plan.id}`}
                     onClick={() =>
                       run(`publish-${plan.id}`, () =>
@@ -349,12 +474,13 @@ export function PlansManager() {
                       )
                     }
                   >
-                    Publish
+                    {pending === `publish-${plan.id}` ? "Publishing…" : "Publish"}
                   </Button>
                 ) : null}
                 <Button
                   variant="outline"
                   size="sm"
+                  className="shadow-none"
                   disabled={pending === `clone-${plan.id}`}
                   onClick={() =>
                     run(`clone-${plan.id}`, () =>
@@ -389,6 +515,7 @@ export function PlansManager() {
                   <Button
                     variant="outline"
                     size="sm"
+                    className="shadow-none"
                     disabled={pending === `unarchive-${plan.id}`}
                     onClick={() =>
                       run(`unarchive-${plan.id}`, () =>
@@ -405,7 +532,7 @@ export function PlansManager() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="text-destructive hover:text-destructive"
+                    className="text-destructive hover:text-destructive ml-auto"
                     onClick={() => setDeleteTarget(plan)}
                   >
                     <Trash2 className="size-3.5" /> Delete
@@ -422,153 +549,205 @@ export function PlansManager() {
                   apply to them immediately — already-paid periods do not change.
                 </p>
               ) : null}
-              <div className="flex flex-wrap gap-3">
-                <div className="min-w-40 flex-1">
-                  <Label htmlFor={`edit-name-${plan.id}`}>Name</Label>
-                  <Input
-                    id={`edit-name-${plan.id}`}
-                    className="mt-1.5"
-                    value={draft.name}
-                    onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                  />
-                </div>
-                <div className="min-w-56 flex-[2]">
-                  <Label htmlFor={`edit-description-${plan.id}`}>Description</Label>
-                  <Input
-                    id={`edit-description-${plan.id}`}
-                    className="mt-1.5"
-                    value={draft.description}
-                    maxLength={300}
-                    placeholder="Shown with the plan"
-                    onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                  />
-                </div>
-                <div className="w-40">
-                  <Label htmlFor={`edit-year-${plan.id}`}>Yearly (Rs)</Label>
-                  <Input
-                    id={`edit-year-${plan.id}`}
-                    className="mt-1.5"
-                    type="number"
-                    min={0}
-                    value={draft.yearAmount}
-                    onChange={(e) => setDraft({ ...draft, yearAmount: e.target.value })}
-                  />
-                </div>
-                <div className="w-40">
-                  <Label htmlFor={`edit-month-${plan.id}`}>Monthly (Rs)</Label>
-                  <Input
-                    id={`edit-month-${plan.id}`}
-                    className="mt-1.5"
-                    type="number"
-                    min={0}
-                    value={draft.monthAmount}
-                    onChange={(e) => setDraft({ ...draft, monthAmount: e.target.value })}
-                  />
-                </div>
-                <div className="w-40">
-                  <Label htmlFor={`edit-year-compare-${plan.id}`}>Yearly compare-at (Rs)</Label>
-                  <Input
-                    id={`edit-year-compare-${plan.id}`}
-                    className="mt-1.5"
-                    type="number"
-                    min={0}
-                    placeholder="Optional"
-                    value={draft.yearCompareAt}
-                    onChange={(e) => setDraft({ ...draft, yearCompareAt: e.target.value })}
-                  />
-                </div>
-                <div className="w-40">
-                  <Label htmlFor={`edit-month-compare-${plan.id}`}>Monthly compare-at (Rs)</Label>
-                  <Input
-                    id={`edit-month-compare-${plan.id}`}
-                    className="mt-1.5"
-                    type="number"
-                    min={0}
-                    placeholder="Optional"
-                    value={draft.monthCompareAt}
-                    onChange={(e) => setDraft({ ...draft, monthCompareAt: e.target.value })}
-                  />
-                </div>
-                <div className="w-28">
-                  <Label htmlFor={`edit-sort-${plan.id}`}>Sort order</Label>
-                  <Input
-                    id={`edit-sort-${plan.id}`}
-                    className="mt-1.5"
-                    type="number"
-                    min={0}
-                    max={1000}
-                    value={draft.sortOrder}
-                    onChange={(e) => setDraft({ ...draft, sortOrder: e.target.value })}
-                  />
-                </div>
-                <label className="flex items-center gap-2.5 self-end pb-2 text-sm">
-                  <Switch
-                    checked={draft.isPublic}
-                    onCheckedChange={(checked) => setDraft({ ...draft, isPublic: checked })}
-                  />
-                  Public plan
-                </label>
-              </div>
-              <div className="grid gap-x-6 gap-y-3 md:grid-cols-2">
-                {QUANTITY_KEYS.map((key: EntitlementKey) => {
-                  const value = draft.values[key];
-                  const unlimited = value === null;
-                  return (
-                    <div key={key} className="flex items-center gap-3">
-                      <Label className="min-w-0 flex-1" htmlFor={`q-${plan.id}-${key}`}>
-                        {ENTITLEMENT_REGISTRY[key].label}
-                      </Label>
-                      <Input
-                        id={`q-${plan.id}-${key}`}
-                        className="w-36"
-                        type="number"
-                        min={0}
-                        disabled={unlimited}
-                        value={unlimited ? "" : String(value ?? 0)}
-                        placeholder={unlimited ? "Unlimited" : undefined}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            values: { ...draft.values, [key]: Number(e.target.value) || 0 },
-                          })
-                        }
+              <EditSection title="Basics" description="Name, visibility, and display order.">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="min-w-0">
+                    <Label htmlFor={`edit-name-${plan.id}`}>Name</Label>
+                    <Input
+                      id={`edit-name-${plan.id}`}
+                      className="mt-1.5 shadow-none"
+                      value={draft.name}
+                      aria-invalid={draft.name.trim() === "" || undefined}
+                      onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                    />
+                    {draft.name.trim() === "" ? (
+                      <p className="text-destructive mt-1.5 text-xs" role="alert">
+                        Give the plan a name.
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="min-w-0">
+                    <Label htmlFor={`edit-description-${plan.id}`}>Description</Label>
+                    <Input
+                      id={`edit-description-${plan.id}`}
+                      className="mt-1.5 shadow-none"
+                      value={draft.description}
+                      maxLength={300}
+                      placeholder="Shown with the plan"
+                      onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <Label htmlFor={`edit-sort-${plan.id}`}>Sort order</Label>
+                    <Input
+                      id={`edit-sort-${plan.id}`}
+                      className="mt-1.5 shadow-none tabular-nums"
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      max={1000}
+                      value={draft.sortOrder}
+                      onChange={(e) => setDraft({ ...draft, sortOrder: e.target.value })}
+                    />
+                  </div>
+                  <div className="flex items-end pb-1">
+                    <label className="flex items-center gap-2.5 text-sm">
+                      <Switch
+                        checked={draft.isPublic}
+                        aria-label="Public plan"
+                        onCheckedChange={(checked) => setDraft({ ...draft, isPublic: checked })}
                       />
-                      <label className="flex items-center gap-1.5 text-xs">
-                        <Switch
-                          checked={unlimited}
-                          onCheckedChange={(checked) =>
+                      <span>
+                        Public plan
+                        <span className="text-muted-foreground block text-xs">
+                          Off = internal only
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </EditSection>
+              <EditSection
+                title="Pricing"
+                description="Prices in rupees. Compare-at is optional and shown struck through next to the price."
+              >
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="min-w-0">
+                    <Label htmlFor={`edit-year-${plan.id}`}>Yearly price (Rs)</Label>
+                    <Input
+                      id={`edit-year-${plan.id}`}
+                      className="mt-1.5 shadow-none tabular-nums"
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      value={draft.yearAmount}
+                      onChange={(e) => setDraft({ ...draft, yearAmount: e.target.value })}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <Label htmlFor={`edit-month-${plan.id}`}>Monthly (Rs)</Label>
+                    <Input
+                      id={`edit-month-${plan.id}`}
+                      className="mt-1.5 shadow-none tabular-nums"
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      value={draft.monthAmount}
+                      onChange={(e) => setDraft({ ...draft, monthAmount: e.target.value })}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <Label htmlFor={`edit-year-compare-${plan.id}`}>Yearly compare-at (Rs)</Label>
+                    <Input
+                      id={`edit-year-compare-${plan.id}`}
+                      className="mt-1.5 shadow-none tabular-nums"
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      placeholder="Optional"
+                      value={draft.yearCompareAt}
+                      onChange={(e) => setDraft({ ...draft, yearCompareAt: e.target.value })}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <Label htmlFor={`edit-month-compare-${plan.id}`}>Monthly compare-at (Rs)</Label>
+                    <Input
+                      id={`edit-month-compare-${plan.id}`}
+                      className="mt-1.5 shadow-none tabular-nums"
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      placeholder="Optional"
+                      value={draft.monthCompareAt}
+                      onChange={(e) => setDraft({ ...draft, monthCompareAt: e.target.value })}
+                    />
+                  </div>
+                </div>
+              </EditSection>
+              <EditSection
+                title="Limits"
+                description="Maximums per organization. Turn on Unlimited to remove a cap."
+              >
+                <div className="grid gap-x-8 gap-y-3 md:grid-cols-2">
+                  {QUANTITY_KEYS.map((key: EntitlementKey) => {
+                    const value = draft.values[key];
+                    const unlimited = value === null;
+                    return (
+                      <div key={key} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                        <div className="min-w-36 flex-1">
+                          <Label htmlFor={`q-${plan.id}-${key}`}>
+                            {ENTITLEMENT_REGISTRY[key].label}
+                          </Label>
+                          <p className="text-muted-foreground mt-0.5 text-xs">
+                            {ENTITLEMENT_REGISTRY[key].description}
+                          </p>
+                        </div>
+                        <Input
+                          id={`q-${plan.id}-${key}`}
+                          className="w-32 shadow-none tabular-nums"
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          disabled={unlimited}
+                          value={unlimited ? "" : String(value ?? 0)}
+                          placeholder={unlimited ? "Unlimited" : undefined}
+                          onChange={(e) =>
                             setDraft({
                               ...draft,
-                              values: { ...draft.values, [key]: checked ? null : 0 },
+                              values: { ...draft.values, [key]: Number(e.target.value) || 0 },
                             })
                           }
                         />
-                        Unlimited
-                      </label>
+                        <label className="flex items-center gap-1.5 text-xs">
+                          <Switch
+                            checked={unlimited}
+                            aria-label={`${ENTITLEMENT_REGISTRY[key].label} unlimited`}
+                            onCheckedChange={(checked) =>
+                              setDraft({
+                                ...draft,
+                                values: { ...draft.values, [key]: checked ? null : 0 },
+                              })
+                            }
+                          />
+                          Unlimited
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
+              </EditSection>
+              <EditSection title="Features" description="Capabilities included with this plan.">
+                <div className="grid gap-2 md:grid-cols-2">
+                  {FEATURE_KEYS.map((key: EntitlementKey) => (
+                    <div
+                      key={key}
+                      className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium">{ENTITLEMENT_REGISTRY[key].label}</p>
+                        <p className="text-muted-foreground mt-0.5 text-xs">
+                          {ENTITLEMENT_REGISTRY[key].description}
+                        </p>
+                      </div>
+                      <Switch
+                        checked={Boolean(draft.values[key])}
+                        aria-label={ENTITLEMENT_REGISTRY[key].label}
+                        onCheckedChange={(checked) =>
+                          setDraft({ ...draft, values: { ...draft.values, [key]: checked } })
+                        }
+                      />
                     </div>
-                  );
-                })}
-              </div>
-              <div className="grid gap-x-6 gap-y-2 md:grid-cols-2">
-                {FEATURE_KEYS.map((key: EntitlementKey) => (
-                  <label key={key} className="flex items-center gap-2.5 text-sm">
-                    <Switch
-                      checked={Boolean(draft.values[key])}
-                      onCheckedChange={(checked) =>
-                        setDraft({ ...draft, values: { ...draft.values, [key]: checked } })
-                      }
-                    />
-                    {ENTITLEMENT_REGISTRY[key].label}
-                  </label>
-                ))}
-              </div>
-              <div className="flex gap-2">
+                  ))}
+                </div>
+              </EditSection>
+              <div className="flex flex-wrap gap-2 border-t pt-4">
                 <Button
                   size="sm"
-                  disabled={pending === `save-${plan.id}`}
+                  className="shadow-none"
+                  disabled={pending === `save-${plan.id}` || draft.name.trim() === ""}
                   onClick={() => saveDraft(plan)}
                 >
-                  Save changes
+                  {pending === `save-${plan.id}` ? "Saving…" : "Save changes"}
                 </Button>
                 <Button
                   variant="ghost"

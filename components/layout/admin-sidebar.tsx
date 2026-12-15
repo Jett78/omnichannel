@@ -31,28 +31,42 @@ import {
 import { cn } from "@/lib/utils";
 
 /**
- * Superadmin console navigation. Overview (Phase A), provisioning
- * (Phase B) and plans/subscriptions/usage (Phase C, shadow mode)
- * are live.
+ * Superadmin console navigation, grouped by job: who the customers
+ * are (Platform), what they pay for (Billing), and the record of
+ * admin actions (System). Group labels render on desktop only; on
+ * mobile the same items collapse into one horizontal strip.
  */
-const NAV_ITEMS = [
-  { href: "/admin", label: "Overview", icon: LayoutDashboard, phase: null },
-  { href: "/admin/organizations", label: "Organizations", icon: Building2, phase: null },
-  { href: "/admin/users", label: "Users", icon: Users, phase: null },
-  { href: "/admin/workspaces", label: "Workspaces", icon: Layers, phase: null },
-  { href: "/admin/plans", label: "Plans", icon: CreditCard, phase: null },
-  { href: "/admin/subscriptions", label: "Subscriptions", icon: Receipt, phase: null },
-  { href: "/admin/usage", label: "Usage", icon: BarChart3, phase: null },
-  { href: "/admin/audit", label: "Audit log", icon: ScrollText, phase: null },
+const NAV_GROUPS = [
+  {
+    label: "Platform",
+    items: [
+      { href: "/admin", label: "Overview", icon: LayoutDashboard },
+      { href: "/admin/organizations", label: "Organizations", icon: Building2 },
+      { href: "/admin/users", label: "Users", icon: Users },
+      { href: "/admin/workspaces", label: "Workspaces", icon: Layers },
+    ],
+  },
+  {
+    label: "Plans",
+    items: [
+      { href: "/admin/plans", label: "Plans", icon: CreditCard },
+      { href: "/admin/subscriptions", label: "Subscriptions", icon: Receipt },
+      { href: "/admin/usage", label: "Usage", icon: BarChart3 },
+    ],
+  },
+  {
+    label: "System",
+    items: [{ href: "/admin/audit", label: "Audit log", icon: ScrollText }],
+  },
 ] as const;
 
 /**
- * Hover/focus prefetch per nav item: warm page 1 (or the area's
- * single query) in the React Query cache so the click lands on data,
- * not a skeleton. Keys/params come from admin-queries, matching what
- * each manager requests first. Audit has no client query — skipped.
- * Prefetch failures are swallowed by React Query; the page itself
- * surfaces any real error on mount.
+ * Hover/focus/touch prefetch per nav item: warm page 1 (or the
+ * area's single query) in the React Query cache so the click lands
+ * on data, not a skeleton. Keys/params come from admin-queries,
+ * matching what each manager requests first. Prefetch failures are
+ * swallowed by React Query; the page itself surfaces any real error
+ * on mount.
  */
 const PREFETCH_BY_HREF: Record<string, (queryClient: QueryClient) => Promise<void>> = {
   "/admin": (queryClient) => queryClient.prefetchQuery(overviewOptions()),
@@ -61,85 +75,100 @@ const PREFETCH_BY_HREF: Record<string, (queryClient: QueryClient) => Promise<voi
   "/admin/workspaces": (queryClient) => queryClient.prefetchQuery(workspacesPageOptions()),
   "/admin/plans": (queryClient) => queryClient.prefetchQuery(plansOptions()),
   "/admin/subscriptions": (queryClient) => queryClient.prefetchQuery(subscriptionsPageOptions()),
-  "/admin/audit": (queryClient) => queryClient.prefetchQuery(auditOptions()),
   "/admin/usage": (queryClient) => queryClient.prefetchQuery(usagePageOptions()),
+  "/admin/audit": (queryClient) => queryClient.prefetchQuery(auditOptions()),
 };
+
+const NAV_LINK_CLASS =
+  "relative flex h-9 shrink-0 items-center gap-2.5 rounded-lg px-3 text-sm whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring/60";
 
 export function AdminSidebar({ admin }: { admin: { name: string; email: string } }) {
   const pathname = usePathname();
   const queryClient = useQueryClient();
 
+  function isActive(href: string) {
+    return href === "/admin"
+      ? pathname === "/admin"
+      : pathname === href || pathname.startsWith(`${href}/`);
+  }
+
   function prefetch(href: string) {
+    // Already here — the mounted page owns this query.
+    if (isActive(href)) return;
     const runPrefetch = PREFETCH_BY_HREF[href];
     if (runPrefetch) void runPrefetch(queryClient);
   }
+
   return (
-    <aside className="bg-sidebar text-sidebar-foreground flex w-full shrink-0 flex-col border-b md:sticky md:top-0 md:h-screen md:w-64 md:border-r md:border-b-0">
-      <div className="flex h-14 items-center gap-2 border-b px-4">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-white">
-          <ShieldCheck className="size-4" />
+    <aside className="bg-sidebar text-sidebar-foreground flex w-full shrink-0 flex-col border-b md:sticky md:top-0 md:h-dvh md:w-60 md:border-r md:border-b-0">
+      <div className="flex h-14 shrink-0 items-center gap-2.5 border-b px-4">
+        <span className="bg-primary text-primary-foreground relative flex size-8 shrink-0 items-center justify-center rounded-lg">
+          <ShieldCheck className="size-4" aria-hidden="true" />
+          <span
+            className="bg-brand absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2 ring-[var(--sidebar)]"
+            aria-hidden="true"
+          />
         </span>
         <div className="min-w-0 flex-1 leading-tight">
-          <p className="truncate text-sm font-semibold">Admin console</p>
+          <p className="truncate text-sm font-semibold tracking-tight">Admin console</p>
           <p className="text-muted-foreground truncate text-xs">Platform superadmin</p>
         </div>
       </div>
 
       <nav
-        className="flex gap-1 overflow-x-auto px-3 py-3 md:flex-col md:overflow-y-auto md:py-4"
+        className="flex gap-1 overflow-x-auto px-3 py-2.5 [scrollbar-width:none] md:flex-1 md:flex-col md:gap-5 md:overflow-x-visible md:overflow-y-auto md:py-4 [&::-webkit-scrollbar]:hidden"
         aria-label="Admin navigation"
       >
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          if (item.phase) {
-            return (
-              <span
-                key={item.href}
-                aria-disabled="true"
-                title={`Coming in Phase ${item.phase}`}
-                className="text-muted-foreground/60 flex shrink-0 cursor-not-allowed items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium whitespace-nowrap"
-              >
-                <Icon className="size-4 shrink-0" />
-                <span className="min-w-0 flex-1">{item.label}</span>
-                <span className="bg-muted text-muted-foreground rounded-full px-1.5 py-0.5 text-[10px] font-semibold">
-                  Phase {item.phase}
-                </span>
-              </span>
-            );
-          }
-          const active =
-            item.href === "/admin"
-              ? pathname === "/admin"
-              : pathname === item.href || pathname.startsWith(`${item.href}/`);
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              onMouseEnter={() => prefetch(item.href)}
-              onFocus={() => prefetch(item.href)}
-              className={cn(
-                "relative flex shrink-0 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors",
-                active
-                  ? "bg-sidebar-accent text-sidebar-accent-foreground font-semibold before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-full before:bg-brand"
-                  : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-              )}
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label} className="flex gap-1 md:flex-col md:gap-0.5">
+            <p
+              className="text-muted-foreground hidden px-3 pt-1 pb-1.5 text-[11px] font-semibold tracking-wider uppercase md:block"
+              aria-hidden="true"
             >
-              <Icon className="size-4 shrink-0" />
-              <span className="min-w-0 flex-1">{item.label}</span>
-            </Link>
-          );
-        })}
+              {group.label}
+            </p>
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const active = isActive(item.href);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  onMouseEnter={() => prefetch(item.href)}
+                  onFocus={() => prefetch(item.href)}
+                  onTouchStart={() => prefetch(item.href)}
+                  className={cn(
+                    NAV_LINK_CLASS,
+                    active
+                      ? "bg-sidebar-accent text-sidebar-accent-foreground font-semibold before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-brand"
+                      : "text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground font-medium",
+                  )}
+                >
+                  <Icon
+                    className={cn("size-4 shrink-0", active && "text-primary")}
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1">{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        ))}
       </nav>
 
-      <div className="mt-auto hidden border-t p-3 md:block">
+      <div className="mt-auto hidden shrink-0 border-t p-3 md:block">
         <Link
           href="/dashboard"
-          className="text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors"
+          className={cn(
+            NAV_LINK_CLASS,
+            "text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground font-medium",
+          )}
         >
-          <ArrowLeft className="size-4 shrink-0" />
+          <ArrowLeft className="size-4 shrink-0" aria-hidden="true" />
           Back to customer app
         </Link>
-        <div className="bg-sidebar-accent/60 mt-2 flex items-center gap-2.5 rounded-xl px-2.5 py-2">
+        <div className="mt-2 flex items-center gap-2.5 border-t px-2.5 pt-3 pb-0.5">
           <AvatarWithBadge name={admin.name || admin.email} size="sm" />
           <div className="min-w-0 flex-1 leading-tight">
             <p className="truncate text-sm font-medium">{admin.name}</p>
@@ -158,9 +187,10 @@ export function AdminSidebar({ admin }: { admin: { name: string; email: string }
         </div>
         <Link
           href="/dashboard"
-          className="text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-2 text-sm font-medium"
+          aria-label="Back to customer app"
+          className="text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring/60"
         >
-          <ArrowLeft className="size-4" />
+          <ArrowLeft className="size-4" aria-hidden="true" />
           App
         </Link>
         <LogoutButton iconOnly />

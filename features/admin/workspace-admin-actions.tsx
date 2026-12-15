@@ -1,7 +1,7 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { Ban, Pencil, Play } from "lucide-react";
+import { AlertCircle, Ban, Pencil, Play } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
 import {
@@ -13,6 +13,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -54,11 +55,7 @@ async function sendJson(method: string, url: string, body: unknown): Promise<str
 
 /** Amber Suspended badge shown on workspace rows in admin lists. */
 export function SuspendedBadge() {
-  return (
-    <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
-      Suspended
-    </span>
-  );
+  return <Badge variant="warning">Suspended</Badge>;
 }
 
 /**
@@ -167,8 +164,14 @@ export function WorkspaceAdminActions({
   }
 
   return (
-    <span className="flex shrink-0 flex-wrap items-center gap-1">
-      <Button type="button" variant="ghost" size="sm" onClick={openEdit}>
+    <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        aria-label={`Edit workspace ${workspace.name}`}
+        onClick={openEdit}
+      >
         <Pencil className="size-4" />
         Edit
       </Button>
@@ -178,6 +181,7 @@ export function WorkspaceAdminActions({
           variant="outline"
           size="sm"
           disabled={resumePending}
+          aria-label={`Resume workspace ${workspace.name}`}
           onClick={() => void resume()}
         >
           <Play className="size-4" />
@@ -188,6 +192,7 @@ export function WorkspaceAdminActions({
           type="button"
           variant="ghost"
           size="sm"
+          aria-label={`Suspend workspace ${workspace.name}`}
           className="text-amber-700 hover:bg-amber-50 hover:text-amber-800 dark:text-amber-300 dark:hover:bg-amber-500/10 dark:hover:text-amber-200"
           onClick={() => {
             setSuspendReason("");
@@ -200,7 +205,11 @@ export function WorkspaceAdminActions({
         </Button>
       )}
       {resumeError ? (
-        <span className="text-destructive w-full text-xs" role="alert">
+        <span
+          className="border-destructive/40 bg-destructive/5 text-destructive flex w-full items-start gap-1.5 rounded-lg border px-2.5 py-2 text-left text-xs"
+          role="alert"
+        >
+          <AlertCircle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
           {resumeError}
         </span>
       ) : null}
@@ -232,11 +241,19 @@ export function WorkspaceAdminActions({
                 maxLength={80}
               />
               {slugWillChange ? (
-                <p className="mt-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
-                  URL slug will change from /{workspace.slug} to /{derivedSlug} — widget embeds and
-                  links using the old slug will break.
+                <p className="mt-1.5 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                  <AlertCircle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    URL slug will change from <span className="font-mono">/{workspace.slug}</span>{" "}
+                    to <span className="font-mono">/{derivedSlug}</span> — widget embeds and links
+                    using the old slug will break.
+                  </span>
                 </p>
-              ) : null}
+              ) : (
+                <p className="text-muted-foreground mt-1.5 text-xs">
+                  Current URL slug: <span className="font-mono">/{workspace.slug}</span>
+                </p>
+              )}
             </div>
             <div>
               <Label htmlFor={`edit-ws-owner-${workspace.id}`}>Owner</Label>
@@ -248,16 +265,24 @@ export function WorkspaceAdminActions({
                 initialOption={workspace.owner}
               />
               {ownerChanged ? (
-                <p className="text-muted-foreground mt-1.5 text-xs">
+                <p className="mt-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
                   The new owner gets full OWNER access
                   {workspace.owner
                     ? `; ${workspace.owner.name} (${workspace.owner.email}) is demoted to ADMIN and keeps access.`
                     : "."}
                 </p>
-              ) : null}
+              ) : (
+                <p className="text-muted-foreground mt-1.5 text-xs">
+                  Search by name or email — up to 10 matches are shown.
+                </p>
+              )}
             </div>
             {editError ? (
-              <p className="text-destructive text-sm" role="alert">
+              <p
+                className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm"
+                role="alert"
+              >
+                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 {editError}
               </p>
             ) : null}
@@ -309,17 +334,33 @@ export function WorkspaceAdminActions({
                 value={suspendReason}
                 onChange={(e) => setSuspendReason(e.target.value)}
                 placeholder="Internal note, shown in admin only"
+                aria-describedby={`suspend-reason-help-${workspace.id}`}
                 maxLength={500}
               />
+              <p
+                id={`suspend-reason-help-${workspace.id}`}
+                className="text-muted-foreground mt-1.5 text-xs"
+              >
+                Shown next to the workspace in admin lists only — members never see it. Suspension
+                is reversible with Resume.
+              </p>
             </div>
             {suspendError ? (
-              <p className="text-destructive text-sm" role="alert">
+              <p
+                className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm"
+                role="alert"
+              >
+                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 {suspendError}
               </p>
             ) : null}
             <AlertDialogFooter>
               <AlertDialogCancel disabled={suspendPending}>Cancel</AlertDialogCancel>
-              <Button type="submit" disabled={suspendPending}>
+              <Button
+                type="submit"
+                disabled={suspendPending}
+                className="bg-amber-500 text-white hover:bg-amber-600"
+              >
                 <Ban className="size-4" />
                 {suspendPending ? "Suspending…" : "Suspend workspace"}
               </Button>

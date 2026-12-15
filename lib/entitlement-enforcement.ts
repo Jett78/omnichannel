@@ -293,14 +293,8 @@ export async function assertOrgSeatForUser(
   userId: string,
   tx: Prisma.TransactionClient,
 ): Promise<void> {
-  const orgWorkspaceIds = (
-    await tx.workspace.findMany({
-      where: { organizationId },
-      select: { id: true },
-    })
-  ).map((w) => w.id);
   const memberInOrg = await tx.workspaceMember.findFirst({
-    where: { workspaceId: { in: orgWorkspaceIds }, userId },
+    where: { userId, workspace: { organizationId } },
     select: { id: true },
   });
   if (memberInOrg) return;
@@ -311,7 +305,7 @@ export async function assertOrgSeatForUser(
   const pendingInOrg = user
     ? await tx.invitation.findFirst({
         where: {
-          workspaceId: { in: orgWorkspaceIds },
+          workspace: { organizationId },
           email: { equals: user.email, mode: "insensitive" },
           status: "PENDING",
           expiresAt: { gt: new Date() },
@@ -457,12 +451,8 @@ export async function assertConversationReplyAllowed(
     select: { id: true },
   });
   if (alreadyCounted) return;
-  const workspaces = await prisma.workspace.findMany({
-    where: { organizationId: resolved.organizationId },
-    select: { id: true },
-  });
   const usage = await countActiveConversations(
-    workspaces.map((w) => w.id),
+    resolved.organizationId,
     monthStart,
   );
   if (usage < limit) return;

@@ -92,7 +92,11 @@ export function OrganizationPicker({
       options={mergedOptions}
       placeholder={placeholder}
       searchPlaceholder="Search organizations…"
-      emptyText="No organizations match."
+      emptyText={
+        search.isError
+          ? "Couldn't search organizations — keep typing to retry."
+          : "No organizations match — try a different name."
+      }
       onQueryChange={setQuery}
       totalMatches={total}
       loading={loading}

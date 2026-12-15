@@ -21,10 +21,15 @@ export default async function AdminLayout({ children }: { children: ReactNode })
 
   return (
     <AdminQueryProvider>
-      <div className="flex min-h-screen w-full flex-col md:flex-row">
+      <div className="flex min-h-dvh w-full flex-col md:flex-row">
         <AdminSidebar admin={{ name: admin.name, email: admin.email }} />
-        <div className="bg-muted/40 flex min-w-0 flex-1 flex-col">
-          <main className="min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-6 lg:px-8">{children}</main>
+        <div className="bg-muted/30 flex min-w-0 flex-1 flex-col">
+          {/* One content measure for every admin page: full width on
+              small screens, capped so tables/charts stay scannable
+              on wide monitors. Pages own their inner gap rhythm. */}
+          <main className="mx-auto w-full max-w-[1440px] min-w-0 flex-1 overflow-x-clip px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+            {children}
+          </main>
         </div>
       </div>
     </AdminQueryProvider>

@@ -23,6 +23,18 @@ import { queryOptions, type QueryClient, type QueryKey } from "@tanstack/react-q
 export const ADMIN_PAGE_SIZE = 20;
 export const SEARCH_DEBOUNCE_MS = 300;
 
+/**
+ * One freshness policy for the whole console, shared by the query
+ * provider defaults (query-provider.tsx) and the prefetch options
+ * below: 30s stale makes sidebar hover-prefetch + back-navigation
+ * instant without serving noticeably old admin data, and 5min gc
+ * keeps visited pages warm for a quick return. Mutations invalidate
+ * their scope explicitly, so neither window can hide a change the
+ * admin just made.
+ */
+export const ADMIN_STALE_TIME_MS = 30_000;
+export const ADMIN_GC_TIME_MS = 5 * 60_000;
+
 /** One page of a server-paginated admin list endpoint. */
 export interface ServerListPageData<T> {
   items: T[];
@@ -148,6 +160,8 @@ function listPageOptions<T>(
   return queryOptions({
     // Same shape useServerList builds: [...baseKey, params, page].
     queryKey: [...baseKey, params, 1],
+    staleTime: ADMIN_STALE_TIME_MS,
+    gcTime: ADMIN_GC_TIME_MS,
     queryFn: async (): Promise<ServerListPageData<T>> => {
       const data = await fetchAdminJson<ServerListPageData<T>>(
         adminListUrl(endpoint, params, 1),
@@ -208,6 +222,8 @@ export function plansOptions<T = unknown>() {
   return queryOptions({
     queryKey: adminKeys.plans,
     queryFn: () => fetchAdminJson<T>("/api/admin/plans", "Could not load plans."),
+    staleTime: ADMIN_STALE_TIME_MS,
+    gcTime: ADMIN_GC_TIME_MS,
   });
 }
 
@@ -224,5 +240,7 @@ export function overviewOptions<T = unknown>() {
   return queryOptions({
     queryKey: adminKeys.overview,
     queryFn: () => fetchAdminJson<T>("/api/admin/overview", "Could not load the overview."),
+    staleTime: ADMIN_STALE_TIME_MS,
+    gcTime: ADMIN_GC_TIME_MS,
   });
 }

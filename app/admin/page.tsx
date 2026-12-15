@@ -1,6 +1,5 @@
 import { connection } from "next/server";
 
-import { PageHeader } from "@/components/layout/page-header";
 import { OverviewManager } from "@/features/admin/overview-manager";
 import { requirePlatformAdminPage } from "@/lib/platform-admin";
 
@@ -16,11 +15,15 @@ export default async function AdminOverviewPage() {
   await requirePlatformAdminPage();
 
   return (
-    <div className="flex flex-col gap-6">
-      <PageHeader
-        title="Overview"
-        description="Platform-wide totals and analytics across every customer workspace."
-      />
+    <div className="flex min-w-0 flex-col gap-6">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold tracking-tight">Overview</h1>
+          <p className="text-muted-foreground mt-1 max-w-2xl text-sm">
+            Platform-wide totals and analytics across every customer workspace.
+          </p>
+        </div>
+      </header>
       <OverviewManager />
     </div>
   );

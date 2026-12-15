@@ -15,10 +15,10 @@ export default async function AdminSubscriptionsPage() {
   await requirePlatformAdminPage();
 
   return (
-    <div className="flex flex-col gap-6">
-      <PageHeader
+    <div className="flex flex-col gap-5">
+      <PageHeader variant="admin"
         title="Subscriptions"
-        description="One current subscription per organization. Click a row for full details and actions. New subscriptions enforce automatically (HARD): limits block and unpaid accounts lock after grace. SHADOW/SOFT remain per-organization admin overrides."
+        description="One subscription per organization. Open a row to change its plan, status, expiry, or overrides."
       />
       <SubscriptionsTable />
     </div>

@@ -1,6 +1,7 @@
 "use client";
 
-import { Search, X } from "lucide-react";
+import { Check, CircleAlert, Gauge, Minus, Search, X } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { PaginationBar } from "@/components/pagination-bar";
@@ -10,7 +11,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { USAGE_DEFAULT_PARAMS } from "@/features/admin/admin-queries";
-import { formatLimit, formatUsageValue } from "@/features/admin/plan-format";
+import {
+  enforcementLabel,
+  formatLimit,
+  formatUsageValue,
+  subscriptionStatusBadgeVariant,
+  subscriptionStatusLabel,
+} from "@/features/admin/plan-format";
 import { SortSelect, type AdminSortValue } from "@/features/admin/sort-select";
 import { AdminListSkeleton } from "@/features/admin/admin-skeletons";
 import {
@@ -45,6 +52,9 @@ export interface AdminUsageRow {
     byKey: Partial<Record<EntitlementKey, number>>;
   };
 }
+
+const filterSelectClass =
+  "border-input bg-background focus-visible:border-ring focus-visible:ring-ring/50 h-9 w-full rounded-md border px-3 text-sm shadow-none outline-none focus-visible:ring-[3px] sm:w-auto";
 
 const STATUS_FILTERS: { value: string; label: string }[] = [
   { value: "ALL", label: "All statuses" },
@@ -121,9 +131,9 @@ export function UsageManager() {
   }, [search, setPage]);
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5">
       <section
-        className="bg-card flex flex-wrap items-center gap-3 rounded-2xl border p-4 sm:p-5"
+        className="bg-card flex flex-wrap items-center gap-3 rounded-xl border p-4"
         aria-label="Search organizations"
       >
         <div className="relative min-w-56 flex-1">
@@ -133,7 +143,7 @@ export function UsageManager() {
           </Label>
           <Input
             id="usage-search"
-            className="pl-8"
+            className="pl-8 shadow-none"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by organization name…"
@@ -145,7 +155,7 @@ export function UsageManager() {
           </Label>
           <select
             id="usage-plan-filter"
-            className="border-input bg-background h-9 rounded-md border px-3 text-sm"
+            className={filterSelectClass}
             value={planFilter}
             onChange={(e) => {
               setPlanFilter(e.target.value);
@@ -167,7 +177,7 @@ export function UsageManager() {
           </Label>
           <select
             id="usage-status-filter"
-            className="border-input bg-background h-9 rounded-md border px-3 text-sm"
+            className={filterSelectClass}
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value);
@@ -187,7 +197,7 @@ export function UsageManager() {
           </Label>
           <select
             id="usage-health-filter"
-            className="border-input bg-background h-9 rounded-md border px-3 text-sm"
+            className={filterSelectClass}
             value={healthFilter}
             onChange={(e) => {
               setHealthFilter(e.target.value);
@@ -216,53 +226,82 @@ export function UsageManager() {
             Clear filters
           </Button>
         ) : null}
-        <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+        <span className="text-muted-foreground ml-auto text-xs tabular-nums" aria-live="polite">
           {list.loading ? "Loading…" : `${list.total} organization${list.total === 1 ? "" : "s"}`}
         </span>
         {healthCapped ? (
           <p className="text-muted-foreground w-full text-xs">
-            Usage-health results cover the first 1,000 matching organizations — narrow the
-            search or filters to see the rest.
+            Usage-health results cover the first 1,000 matching organizations — narrow the search or
+            filters to see the rest.
           </p>
         ) : null}
       </section>
 
       {list.loadError ? (
-        <div className="border-destructive/40 bg-destructive/5 flex flex-wrap items-center gap-3 rounded-2xl border px-4 py-3">
+        <div className="border-destructive/40 bg-destructive/5 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3">
+          <CircleAlert className="text-destructive size-4 shrink-0" aria-hidden />
           <p className="text-destructive text-sm" role="alert">
             {list.loadError}
           </p>
-          <Button type="button" variant="outline" size="sm" onClick={list.retry}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shadow-none"
+            onClick={list.retry}
+          >
             Retry
           </Button>
         </div>
       ) : null}
 
       {list.initialLoading ? (
-        <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-5">
           <AdminListSkeleton rows={4} />
           <AdminListSkeleton rows={4} />
         </div>
       ) : (
-        <div className={list.loading ? "flex flex-col gap-6 opacity-60" : "flex flex-col gap-6"}>
+        <div className={list.loading ? "flex flex-col gap-5 opacity-60" : "flex flex-col gap-5"}>
           {list.items.length === 0 ? (
-            <Card>
-              <CardContent className="text-muted-foreground py-8 text-center text-sm">
-                {filtersActive
-                  ? "No organizations match this search and filters."
-                  : "No organizations yet. Create one on the Organizations page."}
+            <Card className="rounded-xl py-5">
+              <CardContent className="flex flex-col items-center gap-2 px-5 py-6 text-center">
+                <Gauge className="text-muted-foreground size-5" aria-hidden />
+                <p className="text-sm font-medium">No usage to show</p>
+                <p className="text-muted-foreground max-w-sm text-sm">
+                  {filtersActive
+                    ? "No organizations match this search and filters."
+                    : "No organizations yet. Create one on the Organizations page."}
+                </p>
+                {filtersActive ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-1 shadow-none"
+                    onClick={clearFilters}
+                  >
+                    Clear filters
+                  </Button>
+                ) : null}
               </CardContent>
             </Card>
           ) : null}
 
           {list.items.map(({ organization, effective, usage, maxUsagePercent, health }) => (
-            <Card key={organization.id}>
-              <CardHeader>
+            <Card key={organization.id} className="gap-4 rounded-xl py-5">
+              <CardHeader className="px-5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <CardTitle>{organization.name}</CardTitle>
+                  <CardTitle className="min-w-0 text-base tracking-tight">
+                    <Link
+                      href={`/admin/subscriptions/${organization.id}`}
+                      className="focus-visible:ring-ring/50 block truncate rounded-sm outline-none hover:underline focus-visible:ring-[3px]"
+                    >
+                      {organization.name}
+                    </Link>
+                  </CardTitle>
                   {effective.plan ? (
                     <Badge variant="info">
-                      {effective.plan.name} ({effective.plan.code} v{effective.plan.version})
+                      {effective.plan.name} · v{effective.plan.version}
                     </Badge>
                   ) : (
                     <Badge variant="warning">No plan assigned</Badge>
@@ -270,22 +309,26 @@ export function UsageManager() {
                   {effective.subscription ? (
                     <>
                       <Badge
-                        variant={effective.subscription.status === "ACTIVE" ? "success" : "warning"}
+                        variant={subscriptionStatusBadgeVariant(effective.subscription.status)}
                       >
-                        {effective.subscription.status}
+                        {subscriptionStatusLabel(effective.subscription.status)}
                       </Badge>
-                      <Badge variant="muted">{effective.subscription.enforcementMode}</Badge>
+                      <Badge variant="muted">
+                        {enforcementLabel(effective.subscription.enforcementMode)} enforcement
+                      </Badge>
                     </>
                   ) : null}
-                  {health === "OVER" ? (
-                    <Badge variant="destructive">Over limit · {maxUsagePercent}%</Badge>
-                  ) : health === "NEAR" ? (
-                    <Badge variant="warning">Near limit · {maxUsagePercent}%</Badge>
-                  ) : effective.plan ? (
-                    <Badge variant="muted">Peak usage {maxUsagePercent}%</Badge>
-                  ) : null}
+                  <span className="ml-auto">
+                    {health === "OVER" ? (
+                      <Badge variant="destructive">Over limit · {maxUsagePercent}%</Badge>
+                    ) : health === "NEAR" ? (
+                      <Badge variant="warning">Near limit · {maxUsagePercent}%</Badge>
+                    ) : effective.plan ? (
+                      <Badge variant="muted">Peak usage {maxUsagePercent}%</Badge>
+                    ) : null}
+                  </span>
                 </div>
-                <CardDescription>
+                <CardDescription className="text-xs tabular-nums">
                   {usage.seatsWithPending} seat{usage.seatsWithPending === 1 ? "" : "s"} in use
                   {usage.pendingInvitations > 0
                     ? ` (${usage.seats} members + ${usage.pendingInvitations} pending invitation${usage.pendingInvitations === 1 ? "" : "s"})`
@@ -294,7 +337,7 @@ export function UsageManager() {
                   {usage.workspaces} workspace{usage.workspaces === 1 ? "" : "s"}
                 </CardDescription>
               </CardHeader>
-              <CardContent className="flex flex-col gap-4">
+              <CardContent className="flex flex-col gap-4 px-5">
                 <div className="grid gap-x-8 gap-y-3 md:grid-cols-2">
                   {QUANTITY_KEYS.map((key) => {
                     const limit = effective.values[key];
@@ -312,18 +355,36 @@ export function UsageManager() {
                             {ENTITLEMENT_REGISTRY[key].label}
                             {effective.sources[key] === "override" ? (
                               <Badge variant="outline" className="ml-2">
-                                override
+                                Override
                               </Badge>
                             ) : null}
                           </span>
-                          <span className={over ? "text-destructive font-semibold" : "font-medium"}>
+                          <span
+                            className={
+                              over
+                                ? "text-destructive shrink-0 font-semibold tabular-nums"
+                                : "shrink-0 font-medium tabular-nums"
+                            }
+                          >
                             {typeof used === "number" ? formatUsageValue(key, used) : "—"} /{" "}
                             {formatLimit(key, limit)}
-                            {over ? " — over limit" : ""}
+                            {percent !== null ? (
+                              <span className="text-muted-foreground ml-1.5 text-xs font-normal">
+                                {percent}%
+                              </span>
+                            ) : null}
+                            {over ? <span className="sr-only"> — over limit</span> : null}
                           </span>
                         </div>
                         {percent !== null ? (
-                          <div className="bg-muted mt-1.5 h-1.5 overflow-hidden rounded-full">
+                          <div
+                            className="bg-muted mt-1.5 h-1.5 overflow-hidden rounded-full"
+                            role="progressbar"
+                            aria-label={`${ENTITLEMENT_REGISTRY[key].label} usage`}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={percent}
+                          >
                             <div
                               className={
                                 over
@@ -340,17 +401,23 @@ export function UsageManager() {
                     );
                   })}
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {FEATURE_KEYS.map((key) => (
-                    <Badge
-                      key={key}
-                      variant={effective.values[key] ? "info" : "muted"}
-                      title={ENTITLEMENT_REGISTRY[key].description}
-                    >
-                      {ENTITLEMENT_REGISTRY[key].label}
-                      {effective.values[key] ? "" : " — off"}
-                    </Badge>
-                  ))}
+                <div className="border-t pt-3.5">
+                  <h4 className="text-muted-foreground text-[11px] font-semibold tracking-wide uppercase">
+                    Features
+                  </h4>
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {FEATURE_KEYS.map((key) => (
+                      <Badge
+                        key={key}
+                        variant={effective.values[key] ? "info" : "muted"}
+                        title={ENTITLEMENT_REGISTRY[key].description}
+                      >
+                        {effective.values[key] ? <Check aria-hidden /> : <Minus aria-hidden />}
+                        {ENTITLEMENT_REGISTRY[key].label}
+                        {effective.values[key] ? "" : " — off"}
+                      </Badge>
+                    ))}
+                  </div>
                 </div>
               </CardContent>
             </Card>

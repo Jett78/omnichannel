@@ -96,7 +96,11 @@ export function UserPicker({
       options={mergedOptions}
       placeholder={placeholder}
       searchPlaceholder="Search by name or email…"
-      emptyText="No users match."
+      emptyText={
+        search.isError
+          ? "Couldn't search users — keep typing to retry."
+          : "No users match — try a different name or email."
+      }
       onQueryChange={setQuery}
       totalMatches={total}
       loading={loading}

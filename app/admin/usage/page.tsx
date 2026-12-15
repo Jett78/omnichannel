@@ -17,10 +17,10 @@ export default async function AdminUsagePage() {
   await requirePlatformAdminPage();
 
   return (
-    <div className="flex flex-col gap-6">
-      <PageHeader
+    <div className="flex flex-col gap-5">
+      <PageHeader variant="admin"
         title="Usage"
-        description="Real usage against plan limits for every organization. Enforcement is automatic (HARD by default); over-limit rows are highlighted."
+        description="Current usage against plan limits for every organization. Near-limit and over-limit usage is highlighted."
       />
       <UsageManager />
     </div>

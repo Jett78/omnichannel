@@ -3,12 +3,16 @@
 // service-layer queries are scoped by it (see services/).
 
 generator client {
-  provider = "prisma-client"
-  output   = "../generated/prisma"
+  provider        = "prisma-client"
+  output          = "../generated/prisma"
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
-  provider = "postgresql"
+  provider   = "postgresql"
+  // pg_trgm backs the GIN trigram indexes on admin-searched text
+  // columns (substring ILIKE cannot use a btree).
+  extensions = [pg_trgm]
 }
 
 // ─── Enums ────────────────────────────────────────────────────────────────────
@@ -142,8 +146,12 @@ model User {
   notifications Notification[]
   oauthSessions OAuthConnectionSession[]
 
-  // Admin Users list: non-admin page + count in createdAt order.
-  @@index([isPlatformAdmin, createdAt])
+  // Admin Users list: non-admin page + count in createdAt order
+  // (id tiebreaker), picker order + growth range, trigram search.
+  @@index([isPlatformAdmin, createdAt, id])
+  @@index([createdAt, id])
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([email(ops: raw("gin_trgm_ops"))], type: Gin)
 }
 
 // Better Auth — session (database sessions, Prisma adapter)
@@ -181,7 +189,7 @@ model Account {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([userId])
+  @@index([userId, providerId])
   @@index([providerId, accountId])
 }
 
@@ -221,8 +229,12 @@ model Organization {
   subscriptions        Subscription[]
   entitlementOverrides EntitlementOverride[]
 
-  // Admin organizations list: deletedAt scope + createdAt sort.
-  @@index([deletedAt, createdAt])
+  // Admin organizations/usage lists: deletedAt scope + createdAt or
+  // name sort (id tiebreaker), trigram search on name/slug.
+  @@index([deletedAt, createdAt, id])
+  @@index([deletedAt, name, id])
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([slug(ops: raw("gin_trgm_ops"))], type: Gin)
 }
 
 model Workspace {
@@ -269,9 +281,13 @@ model Workspace {
   oauthSessions OAuthConnectionSession[]
   entitlementOverrides EntitlementOverride[]
 
-  @@index([organizationId])
-  // Admin workspaces list sort (after organization name).
-  @@index([createdAt])
+  @@index([organizationId, createdAt, id])
+  // Admin workspaces list sorts + status filter, trigram search.
+  @@index([createdAt, id])
+  @@index([name, id])
+  @@index([suspendedAt, createdAt, id])
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([slug(ops: raw("gin_trgm_ops"))], type: Gin)
 }
 
 model Team {
@@ -321,7 +337,7 @@ model WorkspaceMember {
   teamMemberships TeamMember[]
 
   @@unique([workspaceId, userId])
-  @@index([userId])
+  @@index([userId, role])
   // Admin Users role filter: EXISTS membership with a given role.
   @@index([role, userId])
 }
@@ -342,6 +358,8 @@ model Invitation {
   invitedBy User?     @relation("InvitationInviter", fields: [invitedById], references: [id], onDelete: SetNull)
 
   @@index([workspaceId, email])
+  // Overview "invitations expiring soon" + usage pending counts.
+  @@index([status, expiresAt, workspaceId])
 }
 
 // ─── Channels ─────────────────────────────────────────────────────────────────
@@ -365,6 +383,8 @@ model Channel {
 
   @@unique([workspaceId, provider, externalAccountId])
   @@index([workspaceId, provider])
+  // Overview connected/error channel counts.
+  @@index([status, workspaceId])
 }
 
 /**
@@ -477,6 +497,10 @@ model Conversation {
   @@index([workspaceId, status, lastMessageAt])
   @@index([channelId, contactId])
   @@index([assigneeId])
+  // Admin analytics: conversations by provider (createdAt range),
+  // open-conversation overview count.
+  @@index([createdAt, channelId])
+  @@index([status, workspaceId])
 }
 
 model Message {
@@ -503,6 +527,9 @@ model Message {
   @@unique([conversationId, externalMessageId])
   @@index([conversationId, createdAt])
   @@index([externalMessageId])
+  // Admin analytics/usage: date-bounded message aggregates
+  // (14d trend, 30d top organizations, monthly active conversations).
+  @@index([createdAt, type, direction, conversationId])
 }
 
 model MessageAttachment {
@@ -717,7 +744,14 @@ model PlatformAuditLog {
   actor User? @relation("PlatformAuditActor", fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([createdAt(sort: Desc), id(sort: Desc)])
-  @@index([action])
+  @@index([action, createdAt(sort: Desc), id(sort: Desc)])
+  // Audit search substring ILIKE (metadata::text has a matching
+  // expression trigram index in the migration — Prisma cannot
+  // declare expression indexes).
+  @@index([actorEmail(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([action(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([targetType(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([targetId(ops: raw("gin_trgm_ops"))], type: Gin)
 }
 
 // ─── Automation (Phase 13B) ─────────────────────────────────────────
@@ -894,6 +928,8 @@ model AiUsageLog {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, createdAt])
+  // Overview AI usage this month (platform-wide date range).
+  @@index([createdAt])
 }
 
 // ─── Plans & subscriptions (Phase C, shadow mode) ─────────────────────
@@ -953,6 +989,8 @@ model Plan {
 
   @@unique([code, version])
   @@index([status, sortOrder])
+  // Admin plan-name filter + distinct plan names for dropdowns.
+  @@index([name])
 }
 
 model PlanPrice {
@@ -1008,8 +1046,10 @@ model Subscription {
   organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   plan         Plan                @relation(fields: [planId], references: [id], onDelete: Restrict)
 
-  @@index([organizationId, status])
-  @@index([planId])
+  // Current-subscription lookup: newest non-CANCELLED per org.
+  @@index([organizationId, status, createdAt(sort: Desc), id(sort: Desc)])
+  // Subscriber counts per plan + plan-name filter join.
+  @@index([planId, status, organizationId])
   // Admin subscriptions/organizations status filter join.
   @@index([status, organizationId])
 }
@@ -1036,6 +1076,9 @@ model EntitlementOverride {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   workspace    Workspace?   @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
 
-  @@index([organizationId, key])
+  // Active-override lookup (org/workspace scope + validity window)
+  // and the admin list's newest-first page scope.
+  @@index([organizationId, workspaceId, startsAt, expiresAt])
+  @@index([organizationId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([workspaceId])
 }

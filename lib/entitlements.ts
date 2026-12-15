@@ -42,16 +42,40 @@ export interface EffectiveEntitlements {
  * row. Plan changes cancel the previous row and create a new one, so
  * history is preserved and "current" stays unambiguous.
  */
+/**
+ * Only the fields entitlement computation reads. Plan prices are
+ * deliberately excluded — loading them for every organization on an
+ * admin page was pure waste.
+ */
+const currentSubscriptionSelect = {
+  id: true,
+  organizationId: true,
+  status: true,
+  billingInterval: true,
+  enforcementMode: true,
+  currentPeriodStart: true,
+  currentPeriodEnd: true,
+  statusChangedAt: true,
+  graceEndsAt: true,
+  plan: {
+    select: {
+      id: true,
+      code: true,
+      version: true,
+      name: true,
+      entitlements: { select: { key: true, value: true } },
+    },
+  },
+} as const;
+
 export async function getCurrentSubscription(
   organizationId: string,
   client: EntitlementDbClient = prisma,
 ) {
   return client.subscription.findFirst({
     where: { organizationId, status: { not: "CANCELLED" } },
-    orderBy: { createdAt: "desc" },
-    include: {
-      plan: { include: { entitlements: true, prices: true } },
-    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: currentSubscriptionSelect,
   });
 }
 
@@ -127,7 +151,8 @@ export async function getEffectiveEntitlements(
       // Org-level always; workspace-level only for the asked workspace.
       AND: [{ OR: [{ workspaceId: null }, ...(workspaceId ? [{ workspaceId }] : [])] }],
     },
-    orderBy: [{ workspaceId: "asc" }, { createdAt: "asc" }],
+    orderBy: [{ workspaceId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    select: { key: true, value: true, workspaceId: true },
   });
   return computeEffectiveEntitlements(subscription, overrides);
 }
@@ -151,9 +176,7 @@ export async function getEffectiveEntitlementsForOrganizations(
     client.subscription.findMany({
       where: { organizationId: { in: organizationIds }, status: { not: "CANCELLED" } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      include: {
-        plan: { include: { entitlements: true, prices: true } },
-      },
+      select: currentSubscriptionSelect,
     }),
     client.entitlementOverride.findMany({
       where: {
@@ -163,6 +186,7 @@ export async function getEffectiveEntitlementsForOrganizations(
         OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
       },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { key: true, value: true, workspaceId: true, organizationId: true },
     }),
   ]);
   const currentByOrg = new Map<string, CurrentSubscription>();
@@ -246,20 +270,20 @@ export function kathmanduMonthStart(now: Date = new Date()): Date {
 
 /**
  * Distinct conversations with any non-system message activity since
- * `since`, across the given workspaces. One aggregate query — never
- * loads message rows.
+ * `since`, across one organization's workspaces. One aggregate
+ * query — never loads message or workspace rows.
  */
 export async function countActiveConversations(
-  workspaceIds: string[],
+  organizationId: string,
   since: Date,
   client: EntitlementDbClient = prisma,
 ): Promise<number> {
-  if (workspaceIds.length === 0) return 0;
   const rows = await client.$queryRaw<{ count: bigint }[]>`
     SELECT count(DISTINCT m."conversationId") AS count
     FROM "Message" m
     JOIN "Conversation" c ON c.id = m."conversationId"
-    WHERE c."workspaceId" = ANY(${workspaceIds})
+    JOIN "Workspace" w ON w.id = c."workspaceId"
+    WHERE w."organizationId" = ${organizationId}
       AND m.type NOT IN ('SYSTEM', 'PRIVATE_NOTE')
       AND m."createdAt" >= ${since}
   `;
@@ -287,95 +311,121 @@ export async function getOrganizationUsageForOrganizations(
   const result = new Map<string, OrganizationUsage>();
   if (organizationIds.length === 0) return result;
 
-  const workspaces = await client.workspace.findMany({
-    where: { organizationId: { in: organizationIds } },
-    select: { id: true, organizationId: true },
-  });
-  const orgByWorkspace = new Map(workspaces.map((w) => [w.id, w.organizationId]));
-  const workspaceIds = workspaces.map((w) => w.id);
-  const inOrg = { workspaceId: { in: workspaceIds } };
-
   const monthStart = new Date();
   monthStart.setUTCDate(1);
   monthStart.setUTCHours(0, 0, 0, 0);
   const conversationsSince = kathmanduMonthStart();
+  const now = new Date();
 
+  // Every aggregate is grouped BY ORGANIZATION in SQL and scoped to
+  // the requested organizations, so each query returns at most one
+  // row per organization (channels: per status/provider combo) —
+  // never one row per workspace, and the workspace id list itself
+  // is never materialized in the app. Query count is fixed however
+  // many organizations/workspaces exist in total.
+  type OrgCount = { organizationId: string; count: bigint };
   const [
+    workspaceRows,
     seatRows,
-    pendingByWorkspace,
-    channelsByWorkspace,
-    teamsByWorkspace,
+    pendingRows,
+    channelRows,
+    teamRows,
     conversationRows,
-    aiByWorkspace,
-    knowledgeEntriesByWorkspace,
-    knowledgeDocumentsByWorkspace,
-    automationByWorkspace,
-    webhooksByWorkspace,
+    aiRows,
+    knowledgeEntryRows,
+    knowledgeDocumentRows,
+    automationRows,
+    webhookRows,
   ] = await Promise.all([
+    client.workspace.groupBy({
+      by: ["organizationId"],
+      where: { organizationId: { in: organizationIds } },
+      _count: { _all: true },
+    }),
     // Distinct members per organization (a user in two workspaces of
     // the same org is one seat).
-    workspaceIds.length === 0
-      ? Promise.resolve([] as { organizationId: string; count: bigint }[])
-      : client.$queryRaw<{ organizationId: string; count: bigint }[]>`
-          SELECT w."organizationId" AS "organizationId", count(DISTINCT m."userId") AS count
-          FROM "WorkspaceMember" m
-          JOIN "Workspace" w ON w.id = m."workspaceId"
-          WHERE m."workspaceId" = ANY(${workspaceIds})
-          GROUP BY w."organizationId"
-        `,
-    client.invitation.groupBy({
-      by: ["workspaceId"],
-      where: { ...inOrg, status: "PENDING", expiresAt: { gt: new Date() } },
-      _count: { _all: true },
-    }),
-    client.channel.groupBy({
-      by: ["workspaceId", "status", "provider"],
-      where: inOrg,
-      _count: { _all: true },
-    }),
-    client.team.groupBy({ by: ["workspaceId"], where: inOrg, _count: { _all: true } }),
+    client.$queryRaw<OrgCount[]>`
+      SELECT w."organizationId" AS "organizationId",
+             count(DISTINCT m."userId")::bigint AS count
+      FROM "WorkspaceMember" m
+      JOIN "Workspace" w ON w.id = m."workspaceId"
+      WHERE w."organizationId" = ANY(${organizationIds})
+      GROUP BY w."organizationId"`,
+    client.$queryRaw<OrgCount[]>`
+      SELECT w."organizationId" AS "organizationId", count(*)::bigint AS count
+      FROM "Invitation" i
+      JOIN "Workspace" w ON w.id = i."workspaceId"
+      WHERE w."organizationId" = ANY(${organizationIds})
+        AND i.status = 'PENDING' AND i."expiresAt" > ${now}
+      GROUP BY w."organizationId"`,
+    client.$queryRaw<
+      Array<{ organizationId: string; status: string; provider: string; count: bigint }>
+    >`
+      SELECT w."organizationId" AS "organizationId",
+             ch.status::text AS status, ch.provider::text AS provider,
+             count(*)::bigint AS count
+      FROM "Channel" ch
+      JOIN "Workspace" w ON w.id = ch."workspaceId"
+      WHERE w."organizationId" = ANY(${organizationIds})
+      GROUP BY w."organizationId", ch.status, ch.provider`,
+    client.$queryRaw<OrgCount[]>`
+      SELECT w."organizationId" AS "organizationId", count(*)::bigint AS count
+      FROM "Team" t
+      JOIN "Workspace" w ON w.id = t."workspaceId"
+      WHERE w."organizationId" = ANY(${organizationIds})
+      GROUP BY w."organizationId"`,
     // Distinct conversations with non-system activity this Kathmandu
     // month, per organization.
-    workspaceIds.length === 0
-      ? Promise.resolve([] as { organizationId: string; count: bigint }[])
-      : client.$queryRaw<{ organizationId: string; count: bigint }[]>`
-          SELECT w."organizationId" AS "organizationId",
-                 count(DISTINCT m."conversationId") AS count
-          FROM "Message" m
-          JOIN "Conversation" c ON c.id = m."conversationId"
-          JOIN "Workspace" w ON w.id = c."workspaceId"
-          WHERE c."workspaceId" = ANY(${workspaceIds})
-            AND m.type NOT IN ('SYSTEM', 'PRIVATE_NOTE')
-            AND m."createdAt" >= ${conversationsSince}
-          GROUP BY w."organizationId"
-        `,
-    client.aiUsageLog.groupBy({
-      by: ["workspaceId"],
-      where: { ...inOrg, createdAt: { gte: monthStart } },
-      _count: { _all: true },
-      _sum: { inputTokens: true, outputTokens: true },
-    }),
-    client.knowledgeEntry.groupBy({
-      by: ["workspaceId"],
-      where: inOrg,
-      _count: { _all: true },
-    }),
-    client.knowledgeDocument.groupBy({
-      by: ["workspaceId"],
-      where: inOrg,
-      _count: { _all: true },
-      _sum: { sizeBytes: true },
-    }),
-    client.automationRule.groupBy({
-      by: ["workspaceId"],
-      where: { ...inOrg, enabled: true },
-      _count: { _all: true },
-    }),
-    client.outgoingWebhook.groupBy({
-      by: ["workspaceId"],
-      where: inOrg,
-      _count: { _all: true },
-    }),
+    client.$queryRaw<OrgCount[]>`
+      SELECT w."organizationId" AS "organizationId",
+             count(DISTINCT m."conversationId")::bigint AS count
+      FROM "Message" m
+      JOIN "Conversation" c ON c.id = m."conversationId"
+      JOIN "Workspace" w ON w.id = c."workspaceId"
+      WHERE w."organizationId" = ANY(${organizationIds})
+        AND m.type NOT IN ('SYSTEM', 'PRIVATE_NOTE')
+        AND m."createdAt" >= ${conversationsSince}
+      GROUP BY w."organizationId"`,
+    client.$queryRaw<
+      Array<{ organizationId: string; count: bigint; tokens: bigint }>
+    >`
+      SELECT w."organizationId" AS "organizationId",
+             count(*)::bigint AS count,
+             coalesce(sum(coalesce(a."inputTokens", 0)
+                        + coalesce(a."outputTokens", 0)), 0)::bigint AS tokens
+      FROM "AiUsageLog" a
+      JOIN "Workspace" w ON w.id = a."workspaceId"
+      WHERE w."organizationId" = ANY(${organizationIds})
+        AND a."createdAt" >= ${monthStart}
+      GROUP BY w."organizationId"`,
+    client.$queryRaw<OrgCount[]>`
+      SELECT w."organizationId" AS "organizationId", count(*)::bigint AS count
+      FROM "KnowledgeEntry" k
+      JOIN "Workspace" w ON w.id = k."workspaceId"
+      WHERE w."organizationId" = ANY(${organizationIds})
+      GROUP BY w."organizationId"`,
+    client.$queryRaw<
+      Array<{ organizationId: string; count: bigint; bytes: bigint }>
+    >`
+      SELECT w."organizationId" AS "organizationId",
+             count(*)::bigint AS count,
+             coalesce(sum(k."sizeBytes"), 0)::bigint AS bytes
+      FROM "KnowledgeDocument" k
+      JOIN "Workspace" w ON w.id = k."workspaceId"
+      WHERE w."organizationId" = ANY(${organizationIds})
+      GROUP BY w."organizationId"`,
+    client.$queryRaw<OrgCount[]>`
+      SELECT w."organizationId" AS "organizationId", count(*)::bigint AS count
+      FROM "AutomationRule" r
+      JOIN "Workspace" w ON w.id = r."workspaceId"
+      WHERE w."organizationId" = ANY(${organizationIds}) AND r.enabled
+      GROUP BY w."organizationId"`,
+    client.$queryRaw<OrgCount[]>`
+      SELECT w."organizationId" AS "organizationId", count(*)::bigint AS count
+      FROM "OutgoingWebhook" h
+      JOIN "Workspace" w ON w.id = h."workspaceId"
+      WHERE w."organizationId" = ANY(${organizationIds})
+      GROUP BY w."organizationId"`,
   ]);
 
   const blank = (): OrganizationUsage => ({
@@ -398,63 +448,60 @@ export async function getOrganizationUsageForOrganizations(
     byKey: {},
   });
   for (const organizationId of organizationIds) result.set(organizationId, blank());
-  const usageFor = (workspaceId: string) => {
-    const organizationId = orgByWorkspace.get(workspaceId);
-    return organizationId ? result.get(organizationId) : undefined;
-  };
 
-  for (const workspace of workspaces) {
-    const usage = result.get(workspace.organizationId);
-    if (usage) usage.workspaces += 1;
+  for (const row of workspaceRows) {
+    const usage = result.get(row.organizationId);
+    if (usage) usage.workspaces = row._count._all;
   }
   for (const row of seatRows) {
     const usage = result.get(row.organizationId);
     if (usage) usage.seats = Number(row.count);
   }
-  for (const row of pendingByWorkspace) {
-    const usage = usageFor(row.workspaceId);
-    if (usage) usage.pendingInvitations += row._count._all;
+  for (const row of pendingRows) {
+    const usage = result.get(row.organizationId);
+    if (usage) usage.pendingInvitations = Number(row.count);
   }
-  for (const row of channelsByWorkspace) {
-    const usage = usageFor(row.workspaceId);
+  for (const row of channelRows) {
+    const usage = result.get(row.organizationId);
     if (!usage) continue;
-    usage.channelsTotal += row._count._all;
-    if (row.status === "CONNECTED") usage.channelsConnected += row._count._all;
+    const count = Number(row.count);
+    usage.channelsTotal += count;
+    if (row.status === "CONNECTED") usage.channelsConnected += count;
     if (row.provider !== "MOCK" && row.status !== "DISCONNECTED") {
-      usage.channelsCounted += row._count._all;
+      usage.channelsCounted += count;
     }
   }
-  for (const row of teamsByWorkspace) {
-    const usage = usageFor(row.workspaceId);
-    if (usage) usage.teams += row._count._all;
+  for (const row of teamRows) {
+    const usage = result.get(row.organizationId);
+    if (usage) usage.teams = Number(row.count);
   }
   for (const row of conversationRows) {
     const usage = result.get(row.organizationId);
     if (usage) usage.conversationsThisMonth = Number(row.count);
   }
-  for (const row of aiByWorkspace) {
-    const usage = usageFor(row.workspaceId);
+  for (const row of aiRows) {
+    const usage = result.get(row.organizationId);
     if (!usage) continue;
-    usage.aiActionsThisMonth += row._count._all;
-    usage.aiTokensThisMonth += (row._sum.inputTokens ?? 0) + (row._sum.outputTokens ?? 0);
+    usage.aiActionsThisMonth = Number(row.count);
+    usage.aiTokensThisMonth = Number(row.tokens);
   }
-  for (const row of knowledgeEntriesByWorkspace) {
-    const usage = usageFor(row.workspaceId);
-    if (usage) usage.knowledgeEntries += row._count._all;
+  for (const row of knowledgeEntryRows) {
+    const usage = result.get(row.organizationId);
+    if (usage) usage.knowledgeEntries = Number(row.count);
   }
-  for (const row of knowledgeDocumentsByWorkspace) {
-    const usage = usageFor(row.workspaceId);
+  for (const row of knowledgeDocumentRows) {
+    const usage = result.get(row.organizationId);
     if (!usage) continue;
-    usage.knowledgeDocuments += row._count._all;
-    usage.knowledgeStorageBytes += row._sum.sizeBytes ?? 0;
+    usage.knowledgeDocuments = Number(row.count);
+    usage.knowledgeStorageBytes = Number(row.bytes);
   }
-  for (const row of automationByWorkspace) {
-    const usage = usageFor(row.workspaceId);
-    if (usage) usage.automationRulesEnabled += row._count._all;
+  for (const row of automationRows) {
+    const usage = result.get(row.organizationId);
+    if (usage) usage.automationRulesEnabled = Number(row.count);
   }
-  for (const row of webhooksByWorkspace) {
-    const usage = usageFor(row.workspaceId);
-    if (usage) usage.webhooks += row._count._all;
+  for (const row of webhookRows) {
+    const usage = result.get(row.organizationId);
+    if (usage) usage.webhooks = Number(row.count);
   }
 
   for (const usage of result.values()) {

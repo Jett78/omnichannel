@@ -1,4 +1,10 @@
-import { clampPageSize, resolvePage, type AdminSort } from "@/lib/admin-list";
+import {
+  clampPageSize,
+  matchingOrganizationIdsByName,
+  normalizeAdminSearch,
+  resolvePage,
+  type AdminSort,
+} from "@/lib/admin-list";
 import { QUANTITY_KEYS } from "@/lib/entitlements-registry";
 import {
   ENTITLEMENT_KEYS,
@@ -116,13 +122,34 @@ async function subscriptionRowsForOrganizations(
     prisma.subscription.findMany({
       where: { organizationId: { in: organizationIds }, status: { not: "CANCELLED" } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      include: {
+      select: {
+        id: true,
+        organizationId: true,
+        status: true,
+        billingInterval: true,
+        enforcementMode: true,
+        currentPeriodStart: true,
+        currentPeriodEnd: true,
         plan: { select: { id: true, code: true, version: true, name: true } },
       },
     }),
+    // Overrides are admin-granted exceptions (few per organization);
+    // capped newest-first so the page payload stays bounded even if
+    // years of expired rows accumulate.
     prisma.entitlementOverride.findMany({
       where: { organizationId: { in: organizationIds } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 1000,
+      select: {
+        id: true,
+        organizationId: true,
+        workspaceId: true,
+        key: true,
+        value: true,
+        reason: true,
+        startsAt: true,
+        expiresAt: true,
+      },
     }),
   ]);
   const currentByOrg = new Map<string, (typeof subscriptions)[number]>();
@@ -167,24 +194,47 @@ async function subscriptionRowsForOrganizations(
 
 export const platformPlansService = {
   async listPlans() {
-    const plans = await prisma.plan.findMany({
-      orderBy: [{ sortOrder: "asc" }, { code: "asc" }, { version: "desc" }],
-      include: {
-        prices: { orderBy: { interval: "asc" } },
-        entitlements: true,
-        subscriptions: {
-          // Subscriber count excludes soft-deleted organizations;
-          // the _count history below still includes them (delete guard).
-          where: { status: { not: "CANCELLED" }, organization: { deletedAt: null } },
-          select: { id: true },
-        },
-        _count: {
-          select: {
-            subscriptions: true,
+    // Plans are bounded by nature (admin-created, a handful of
+    // versions); their SUBSCRIBERS are not — subscriber counts come
+    // from one grouped aggregate, never by loading subscription rows.
+    const [plans, subscriberRows] = await Promise.all([
+      prisma.plan.findMany({
+        orderBy: [{ sortOrder: "asc" }, { code: "asc" }, { version: "desc" }],
+        select: {
+          id: true,
+          code: true,
+          version: true,
+          name: true,
+          description: true,
+          status: true,
+          isPublic: true,
+          sortOrder: true,
+          prices: {
+            orderBy: { interval: "asc" },
+            select: {
+              interval: true,
+              currency: true,
+              amount: true,
+              compareAtAmount: true,
+            },
           },
+          entitlements: { select: { key: true, value: true } },
+          _count: { select: { subscriptions: true } },
         },
-      },
-    });
+      }),
+      // Current subscribers per plan, excluding soft-deleted
+      // organizations (the _count history above still includes
+      // them — it is the delete guard).
+      prisma.$queryRaw<Array<{ planId: string; count: bigint }>>`
+        SELECT s."planId" AS "planId", count(*)::bigint AS count
+        FROM "Subscription" s
+        JOIN "Organization" o ON o.id = s."organizationId"
+        WHERE s.status <> 'CANCELLED' AND o."deletedAt" IS NULL
+        GROUP BY s."planId"`,
+    ]);
+    const subscribersByPlan = new Map(
+      subscriberRows.map((row) => [row.planId, Number(row.count)]),
+    );
     return plans.map((plan) => ({
       id: plan.id,
       code: plan.code,
@@ -204,7 +254,7 @@ export const platformPlansService = {
         string,
         unknown
       >,
-      subscriberCount: plan.subscriptions.length,
+      subscriberCount: subscribersByPlan.get(plan.id) ?? 0,
       /** All subscription rows ever (incl. cancelled) — delete guard. */
       totalSubscriptionCount: plan._count.subscriptions,
       /** Any history referencing this plan blocks hard delete. */
@@ -484,17 +534,22 @@ export const platformPlansService = {
     pageSize?: number;
   }) {
     const pageSize = clampPageSize(input.pageSize);
-    const search = input.search?.trim();
+    const search = normalizeAdminSearch(input.search);
     const status = input.status ?? "ALL";
+    const matchedOrgIds = search
+      ? await matchingOrganizationIdsByName(search)
+      : null;
     const where: Prisma.OrganizationWhereInput = {
       deletedAt: null,
       ...(search
-        ? {
-            OR: [
-              { name: { contains: search, mode: "insensitive" as const } },
-              { slug: { contains: search, mode: "insensitive" as const } },
-            ],
-          }
+        ? matchedOrgIds
+          ? { id: { in: matchedOrgIds } }
+          : {
+              OR: [
+                { name: { contains: search, mode: "insensitive" as const } },
+                { slug: { contains: search, mode: "insensitive" as const } },
+              ],
+            }
         : {}),
       ...(status === "ALL"
         ? {}
@@ -730,7 +785,7 @@ export const platformPlansService = {
     pageSize?: number;
   }) {
     const pageSize = clampPageSize(input.pageSize);
-    const search = input.search?.trim();
+    const search = normalizeAdminSearch(input.search);
     const plan = input.plan ?? "ALL";
     const status = input.status ?? "ALL";
     const health = input.health ?? "ALL";
@@ -760,15 +815,20 @@ export const platformPlansService = {
         },
       });
     }
+    const matchedOrgIds = search
+      ? await matchingOrganizationIdsByName(search)
+      : null;
     const where: Prisma.OrganizationWhereInput = {
       deletedAt: null,
       ...(search
-        ? {
-            OR: [
-              { name: { contains: search, mode: "insensitive" as const } },
-              { slug: { contains: search, mode: "insensitive" as const } },
-            ],
-          }
+        ? matchedOrgIds
+          ? { id: { in: matchedOrgIds } }
+          : {
+              OR: [
+                { name: { contains: search, mode: "insensitive" as const } },
+                { slug: { contains: search, mode: "insensitive" as const } },
+              ],
+            }
         : {}),
       ...(subscriptionFilters.length > 0 ? { AND: subscriptionFilters } : {}),
     };
@@ -924,21 +984,34 @@ export const platformPlansService = {
       select: { id: true, name: true, slug: true, createdAt: true, deletedAt: true },
     });
     if (!organization || organization.deletedAt) return null;
-    const [rows, effective, usage, history] = await Promise.all([
+    const [rows, effective, usage, history, historyTotal] = await Promise.all([
       // Direct fetch for THIS organization — never the whole list.
       subscriptionRowsForOrganizations([
         { id: organization.id, name: organization.name, slug: organization.slug },
       ]),
       getEffectiveEntitlements(organizationId),
       getOrganizationUsage(organizationId),
+      // Newest 100 periods; historyTotal carries the true count so
+      // a long-lived organization's history never loads whole.
       prisma.subscription.findMany({
         where: { organizationId },
-        orderBy: { createdAt: "desc" },
-        include: { plan: { select: { id: true, code: true, version: true, name: true } } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: 100,
+        select: {
+          id: true,
+          status: true,
+          billingInterval: true,
+          enforcementMode: true,
+          currentPeriodStart: true,
+          currentPeriodEnd: true,
+          createdAt: true,
+          plan: { select: { id: true, code: true, version: true, name: true } },
+        },
       }),
+      prisma.subscription.count({ where: { organizationId } }),
     ]);
     const row = rows.find((r) => r.organization.id === organizationId) ?? null;
-    return { organization, row, effective, usage, history };
+    return { organization, row, effective, usage, history, historyTotal };
   },
 
   /** Current subscription + effective entitlements for one organization. */

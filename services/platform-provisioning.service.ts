@@ -1,6 +1,13 @@
 import { randomBytes } from "node:crypto";
 
-import { clampPageSize, resolvePage, type AdminSort } from "@/lib/admin-list";
+import {
+  clampPageSize,
+  matchingOrganizationIds,
+  matchingWorkspaceIds,
+  normalizeAdminSearch,
+  resolvePage,
+  type AdminSort,
+} from "@/lib/admin-list";
 import { auth } from "@/lib/auth";
 import { getEnv } from "@/lib/env";
 import { AppError } from "@/lib/errors";
@@ -147,18 +154,16 @@ const adminUserSelect = {
   isPlatformAdmin: true,
   createdAt: true,
   _count: { select: { memberships: true } },
-  // Distinct workspace roles held anywhere — drives role badges.
-  // Only ever loaded for one page of users (or the few platform
-  // admins), never the whole user table.
-  memberships: { select: { role: true } },
+  // Existence of a credential password only — never load the hash
+  // itself into the list path.
   accounts: {
-    where: { providerId: "credential" },
-    select: { password: true },
+    where: { providerId: "credential", password: { not: null } },
+    select: { id: true },
     take: 1,
   },
 } as const;
 
-function toAdminUserRow(user: {
+type AdminUserRecord = {
   id: string;
   name: string;
   email: string;
@@ -166,10 +171,31 @@ function toAdminUserRow(user: {
   isPlatformAdmin: boolean;
   createdAt: Date;
   _count: { memberships: number };
-  memberships: { role: string }[];
-  accounts: { password: string | null }[];
-}) {
-  return {
+  accounts: { id: string }[];
+};
+
+/**
+ * Shape user rows for the admin Users tables. Distinct workspace
+ * roles come from ONE grouped query scoped to the given users (a
+ * page, or the capped admin list) — never by loading every
+ * membership row of every listed user.
+ */
+async function toAdminUserRows(users: AdminUserRecord[]) {
+  const roleRows =
+    users.length === 0
+      ? []
+      : await prisma.workspaceMember.groupBy({
+          by: ["userId", "role"],
+          where: { userId: { in: users.map((user) => user.id) } },
+        });
+  const rolesByUser = new Map<string, string[]>();
+  for (const row of roleRows) {
+    const roles = rolesByUser.get(row.userId) ?? [];
+    roles.push(row.role);
+    rolesByUser.set(row.userId, roles);
+  }
+  const roleOrder = ["OWNER", "ADMIN", "AGENT", "VIEWER"];
+  return users.map((user) => ({
     id: user.id,
     name: user.name,
     email: user.email,
@@ -177,15 +203,13 @@ function toAdminUserRow(user: {
     isPlatformAdmin: user.isPlatformAdmin,
     createdAt: user.createdAt,
     workspaceCount: user._count.memberships,
-    roles: [...new Set(user.memberships.map((membership) => membership.role))].sort(
-      (a, b) =>
-        ["OWNER", "ADMIN", "AGENT", "VIEWER"].indexOf(a) -
-        ["OWNER", "ADMIN", "AGENT", "VIEWER"].indexOf(b),
+    roles: (rolesByUser.get(user.id) ?? []).sort(
+      (a, b) => roleOrder.indexOf(a) - roleOrder.indexOf(b),
     ),
     // Admin-created users have no credential account until they set
     // a password — that is exactly who "resend set-password" is for.
-    hasPassword: Boolean(user.accounts[0]?.password),
-  };
+    hasPassword: user.accounts.length > 0,
+  }));
 }
 
 export const platformProvisioningService = {
@@ -209,32 +233,44 @@ export const platformProvisioningService = {
     currentAdminId?: string,
   ) {
     const pageSize = clampPageSize(input.pageSize);
-    const search = input.search?.trim();
+    const search = normalizeAdminSearch(input.search);
     const status = input.status ?? "ALL";
     const plan = input.plan ?? "ALL";
     const deletedView = status === "DELETED";
 
-    const searchWhere: Prisma.OrganizationWhereInput = search
-      ? {
-          OR: [
-            { name: { contains: search, mode: "insensitive" } },
-            { slug: { contains: search, mode: "insensitive" } },
-            {
-              workspaces: {
-                some: {
-                  OR: [
-                    { name: { contains: search, mode: "insensitive" } },
-                    { slug: { contains: search, mode: "insensitive" } },
-                  ],
+    // Trigram UNION prefilter when selective (see lib/admin-list);
+    // plain OR fallback for unselective terms.
+    const matchedOrgIds = search ? await matchingOrganizationIds(search) : null;
+    const searchWhere: Prisma.OrganizationWhereInput = !search
+      ? {}
+      : matchedOrgIds
+        ? deletedView
+          ? {
+              OR: [
+                { id: { in: matchedOrgIds } },
+                { deletedByEmail: { contains: search, mode: "insensitive" as const } },
+              ],
+            }
+          : { id: { in: matchedOrgIds } }
+        : {
+            OR: [
+              { name: { contains: search, mode: "insensitive" } },
+              { slug: { contains: search, mode: "insensitive" } },
+              {
+                workspaces: {
+                  some: {
+                    OR: [
+                      { name: { contains: search, mode: "insensitive" } },
+                      { slug: { contains: search, mode: "insensitive" } },
+                    ],
+                  },
                 },
               },
-            },
-            ...(deletedView
-              ? [{ deletedByEmail: { contains: search, mode: "insensitive" as const } }]
-              : []),
-          ],
-        }
-      : {};
+              ...(deletedView
+                ? [{ deletedByEmail: { contains: search, mode: "insensitive" as const } }]
+                : []),
+            ],
+          };
     // "Current" subscription = the one non-CANCELLED row (plan changes
     // cancel the previous row), so a status/plan match on any
     // non-CANCELLED subscription is a match on the current one.
@@ -273,20 +309,37 @@ export const platformProvisioningService = {
       ...planWhere,
     };
 
-    const [total, aliveTotal, deletedTotal, planRows, noPlanCount] = await Promise.all([
+    // Filtered total (same WHERE as the page) + ONE aggregate pass
+    // for the scope totals / no-plan flag + the bounded plan names.
+    // hasNoPlan is about ALIVE organizations (the filter it drives
+    // only exists in the alive view).
+    const [total, scopeRows, noPlanRows, planRows] = await Promise.all([
       prisma.organization.count({ where }),
-      prisma.organization.count({ where: { deletedAt: null } }),
-      prisma.organization.count({ where: { deletedAt: { not: null } } }),
+      prisma.$queryRaw<Array<{ alive: bigint; deleted: bigint }>>`
+        SELECT
+          count(*) FILTER (WHERE "deletedAt" IS NULL)::bigint AS alive,
+          count(*) FILTER (WHERE "deletedAt" IS NOT NULL)::bigint AS deleted
+        FROM "Organization"`,
+      // EXISTS stops at the first alive no-plan organization —
+      // never an anti-join over every organization per request.
+      prisma.$queryRaw<Array<{ exists: boolean }>>`
+        SELECT EXISTS (
+          SELECT 1 FROM "Organization" o
+          WHERE o."deletedAt" IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM "Subscription" s
+              WHERE s."organizationId" = o.id AND s.status <> 'CANCELLED'
+            )
+        ) AS exists`,
       // Plans are bounded by nature — the filter dropdown loads names.
       prisma.plan.findMany({
         distinct: ["name"],
         orderBy: { name: "asc" },
         select: { name: true },
       }),
-      prisma.organization.count({
-        where: { subscriptions: { none: { status: { not: "CANCELLED" } } } },
-      }),
     ]);
+    const aliveTotal = Number(scopeRows[0]?.alive ?? 0);
+    const deletedTotal = Number(scopeRows[0]?.deleted ?? 0);
     const { page, totalPages, skip } = resolvePage(total, input.page, pageSize);
     const meta = {
       total,
@@ -297,7 +350,7 @@ export const platformProvisioningService = {
       aliveTotal,
       deletedTotal,
       planNames: planRows.map((row) => row.name),
-      hasNoPlan: noPlanCount > 0,
+      hasNoPlan: noPlanRows[0]?.exists ?? false,
       view: deletedView ? ("deleted" as const) : ("alive" as const),
     };
 
@@ -314,7 +367,7 @@ export const platformProvisioningService = {
           createdAt: true,
           deletedAt: true,
           deletedByEmail: true,
-          workspaces: { select: { id: true } },
+          _count: { select: { workspaces: true } },
           subscriptions: {
             where: { status: { not: "CANCELLED" as const } },
             orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }],
@@ -323,34 +376,36 @@ export const platformProvisioningService = {
           },
         },
       });
-      // Channel/conversation totals (permanent-delete dialog) scoped
-      // to this page's workspaces.
-      const workspaceIds = organizations.flatMap((o) => o.workspaces.map((w) => w.id));
-      const orgByWorkspace = new Map(
-        organizations.flatMap((o) => o.workspaces.map((w) => [w.id, o.id] as const)),
-      );
-      const [channelCounts, conversationCounts] = await Promise.all([
-        prisma.channel.groupBy({
-          by: ["workspaceId"],
-          where: { workspaceId: { in: workspaceIds } },
-          _count: { _all: true },
-        }),
-        prisma.conversation.groupBy({
-          by: ["workspaceId"],
-          where: { workspaceId: { in: workspaceIds } },
-          _count: { _all: true },
-        }),
-      ]);
-      const sumByOrg = (rows: { workspaceId: string; _count: { _all: number } }[]) => {
-        const sums = new Map<string, number>();
-        for (const row of rows) {
-          const orgId = orgByWorkspace.get(row.workspaceId);
-          if (orgId) sums.set(orgId, (sums.get(orgId) ?? 0) + row._count._all);
-        }
-        return sums;
-      };
-      const channelsByOrg = sumByOrg(channelCounts);
-      const conversationsByOrg = sumByOrg(conversationCounts);
+      // Channel/conversation totals (permanent-delete dialog),
+      // aggregated per organization in SQL for this page only — the
+      // workspace rows themselves are never loaded.
+      const organizationIds = organizations.map((o) => o.id);
+      const [channelRows, conversationRows] =
+        organizationIds.length === 0
+          ? [[], []]
+          : await Promise.all([
+              prisma.$queryRaw<Array<{ organizationId: string; count: bigint }>>`
+                SELECT w."organizationId" AS "organizationId", count(*)::bigint AS count
+                FROM "Channel" ch
+                JOIN "Workspace" w ON w.id = ch."workspaceId"
+                WHERE w."organizationId" = ANY(${organizationIds})
+                GROUP BY w."organizationId"`,
+              prisma.$queryRaw<Array<{ organizationId: string; count: bigint }>>`
+                SELECT w."organizationId" AS "organizationId", count(*)::bigint AS count
+                FROM "Conversation" c
+                JOIN "Workspace" w ON w.id = c."workspaceId"
+                WHERE w."organizationId" = ANY(${organizationIds})
+                GROUP BY w."organizationId"`,
+            ]);
+      const countRows = organizationIds.map((organizationId) => ({
+        organizationId,
+        channels:
+          channelRows.find((row) => row.organizationId === organizationId)?.count ?? BigInt(0),
+        conversations:
+          conversationRows.find((row) => row.organizationId === organizationId)
+            ?.count ?? BigInt(0),
+      }));
+      const countsByOrg = new Map(countRows.map((row) => [row.organizationId, row]));
       return {
         ...meta,
         items: organizations.map((organization) => ({
@@ -360,22 +415,35 @@ export const platformProvisioningService = {
           createdAt: organization.createdAt,
           deletedAt: organization.deletedAt,
           deletedByEmail: organization.deletedByEmail,
-          workspaceCount: organization.workspaces.length,
-          channelCount: channelsByOrg.get(organization.id) ?? 0,
-          conversationCount: conversationsByOrg.get(organization.id) ?? 0,
+          workspaceCount: organization._count.workspaces,
+          channelCount: Number(countsByOrg.get(organization.id)?.channels ?? 0),
+          conversationCount: Number(
+            countsByOrg.get(organization.id)?.conversations ?? 0,
+          ),
           planName: organization.subscriptions[0]?.plan.name ?? null,
           planStatus: organization.subscriptions[0]?.status ?? null,
         })),
       };
     }
 
+    // Nested workspaces are capped per organization so one huge
+    // tenant cannot blow up the page payload; workspaceCount stays
+    // the true total (_count) and workspacesTruncated says honestly
+    // when the nested list is partial (the Workspaces page, filtered
+    // by organization, is the full list).
+    const NESTED_WORKSPACE_CAP = 50;
     const organizations = await prisma.organization.findMany({
       where,
       // Newest first — a just-created organization lands at the top.
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       skip,
       take: pageSize,
-      include: {
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        createdAt: true,
+        _count: { select: { workspaces: true } },
         subscriptions: {
           where: { status: { not: "CANCELLED" as const } },
           orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }],
@@ -400,32 +468,41 @@ export const platformProvisioningService = {
             _count: { select: { members: true, channels: true } },
           },
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+          take: NESTED_WORKSPACE_CAP,
         },
       },
     });
-    const pageWorkspaceIds = organizations.flatMap((o) => o.workspaces.map((w) => w.id));
-    // Member counts + acting-admin membership, scoped to the page.
-    // Effective entitlements (batched, page-only) so the Add-workspace
-    // form can show usage vs the plan's workspaces.max and disable
-    // creation at the cap in SOFT/HARD (SHADOW/no-plan never blocks).
-    const [effectiveByOrg, memberCounts, adminMemberships] = await Promise.all([
-      getEffectiveEntitlementsForOrganizations(organizations.map((o) => o.id)),
-      prisma.workspaceMember.groupBy({
-        by: ["workspaceId"],
-        where: { workspaceId: { in: pageWorkspaceIds } },
-        _count: { userId: true },
-      }),
-      currentAdminId
-        ? prisma.workspaceMember.findMany({
-            where: { userId: currentAdminId, workspaceId: { in: pageWorkspaceIds } },
-            select: { workspaceId: true },
-          })
-        : Promise.resolve([] as { workspaceId: string }[]),
+    const organizationIds = organizations.map((o) => o.id);
+    // Member totals + acting-admin membership, aggregated per
+    // organization in SQL for the page only (correct even when the
+    // nested workspace list is capped). Effective entitlements
+    // (batched, page-only) so the Add-workspace form can show usage
+    // vs the plan's workspaces.max and disable creation at the cap
+    // in SOFT/HARD (SHADOW/no-plan never blocks).
+    const [effectiveByOrg, memberRows, adminOrgRows] = await Promise.all([
+      getEffectiveEntitlementsForOrganizations(organizationIds),
+      organizationIds.length === 0
+        ? Promise.resolve([] as Array<{ organizationId: string; members: bigint }>)
+        : prisma.$queryRaw<Array<{ organizationId: string; members: bigint }>>`
+            SELECT w."organizationId" AS "organizationId",
+                   count(*)::bigint AS members
+            FROM "WorkspaceMember" m
+            JOIN "Workspace" w ON w.id = m."workspaceId"
+            WHERE w."organizationId" = ANY(${organizationIds})
+            GROUP BY w."organizationId"`,
+      currentAdminId && organizationIds.length > 0
+        ? prisma.$queryRaw<Array<{ organizationId: string }>>`
+            SELECT DISTINCT w."organizationId" AS "organizationId"
+            FROM "WorkspaceMember" m
+            JOIN "Workspace" w ON w.id = m."workspaceId"
+            WHERE m."userId" = ${currentAdminId}
+              AND w."organizationId" = ANY(${organizationIds})`
+        : Promise.resolve([] as Array<{ organizationId: string }>),
     ]);
-    const membersByWorkspace = new Map(
-      memberCounts.map((row) => [row.workspaceId, row._count.userId]),
+    const membersByOrg = new Map(
+      memberRows.map((row) => [row.organizationId, Number(row.members)]),
     );
-    const adminWorkspaceIds = new Set(adminMemberships.map((row) => row.workspaceId));
+    const adminOrganizationIds = new Set(adminOrgRows.map((row) => row.organizationId));
     return {
       ...meta,
       items: organizations.map((organization) => ({
@@ -434,14 +511,11 @@ export const platformProvisioningService = {
         slug: organization.slug,
         createdAt: organization.createdAt,
         // Warn before an admin deletes an organization they belong to.
-        currentAdminIsMember: organization.workspaces.some((workspace) =>
-          adminWorkspaceIds.has(workspace.id),
-        ),
-        workspaceCount: organization.workspaces.length,
-        memberCount: organization.workspaces.reduce(
-          (sum, workspace) => sum + (membersByWorkspace.get(workspace.id) ?? 0),
-          0,
-        ),
+        currentAdminIsMember: adminOrganizationIds.has(organization.id),
+        workspaceCount: organization._count.workspaces,
+        workspacesTruncated:
+          organization._count.workspaces > organization.workspaces.length,
+        memberCount: membersByOrg.get(organization.id) ?? 0,
         planName: organization.subscriptions[0]?.plan.name ?? null,
         planStatus: organization.subscriptions[0]?.status ?? null,
         // Effective workspaces.max (plan + overrides; null =
@@ -478,7 +552,7 @@ export const platformProvisioningService = {
    */
   async searchOrganizations(input: { q?: string; limit?: number }) {
     const limit = Math.min(10, Math.max(1, Math.floor(input.limit ?? 10) || 10));
-    const q = input.q?.trim();
+    const q = normalizeAdminSearch(input.q);
     const where: Prisma.OrganizationWhereInput = {
       deletedAt: null,
       ...(q
@@ -1162,7 +1236,10 @@ export const platformProvisioningService = {
     pageSize?: number;
   }) {
     const pageSize = clampPageSize(input.pageSize);
-    const search = input.search?.trim();
+    const search = normalizeAdminSearch(input.search);
+    const matchedWorkspaceIds = search
+      ? await matchingWorkspaceIds(search)
+      : null;
     const where: Prisma.WorkspaceWhereInput = {
       // Workspaces of soft-deleted organizations are hidden with them.
       organization: { deletedAt: null },
@@ -1173,22 +1250,24 @@ export const platformProvisioningService = {
           ? { suspendedAt: { not: null } }
           : {}),
       ...(search
-        ? {
-            OR: [
-              { name: { contains: search, mode: "insensitive" as const } },
-              { slug: { contains: search, mode: "insensitive" as const } },
-              {
-                organization: {
-                  name: { contains: search, mode: "insensitive" as const },
+        ? matchedWorkspaceIds
+          ? { id: { in: matchedWorkspaceIds } }
+          : {
+              OR: [
+                { name: { contains: search, mode: "insensitive" as const } },
+                { slug: { contains: search, mode: "insensitive" as const } },
+                {
+                  organization: {
+                    name: { contains: search, mode: "insensitive" as const },
+                  },
                 },
-              },
-              {
-                organization: {
-                  slug: { contains: search, mode: "insensitive" as const },
+                {
+                  organization: {
+                    slug: { contains: search, mode: "insensitive" as const },
+                  },
                 },
-              },
-            ],
-          }
+              ],
+            }
         : {}),
     };
     const total = await prisma.workspace.count({ where });
@@ -1206,7 +1285,14 @@ export const platformProvisioningService = {
       orderBy,
       skip,
       take: pageSize,
-      include: {
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        createdAt: true,
+        suspendedAt: true,
+        suspendedByEmail: true,
+        suspensionReason: true,
         organization: { select: { id: true, name: true, slug: true } },
         members: {
           where: { role: "OWNER" },
@@ -1245,12 +1331,15 @@ export const platformProvisioningService = {
    * console stays fast with thousands of accounts.
    */
   async listPlatformAdmins() {
+    // Bounded by nature (operators, not customers) but still capped
+    // so a runaway grant can never turn this into a fetch-all.
     const users = await prisma.user.findMany({
       where: { isPlatformAdmin: true },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: 500,
       select: adminUserSelect,
     });
-    return users.map(toAdminUserRow);
+    return toAdminUserRows(users);
   },
 
   /**
@@ -1267,7 +1356,7 @@ export const platformProvisioningService = {
     pageSize?: number;
   }) {
     const pageSize = Math.min(100, Math.max(1, Math.floor(input.pageSize ?? 20) || 20));
-    const search = input.search?.trim();
+    const search = normalizeAdminSearch(input.search);
     const where = {
       isPlatformAdmin: false,
       ...(search
@@ -1292,7 +1381,7 @@ export const platformProvisioningService = {
       take: pageSize,
       select: adminUserSelect,
     });
-    return { items: users.map(toAdminUserRow), total, page, pageSize, totalPages };
+    return { items: await toAdminUserRows(users), total, page, pageSize, totalPages };
   },
 
   /**
@@ -1302,7 +1391,7 @@ export const platformProvisioningService = {
    */
   async searchUsers(input: { q?: string; limit?: number }) {
     const limit = Math.min(10, Math.max(1, Math.floor(input.limit ?? 10) || 10));
-    const q = input.q?.trim();
+    const q = normalizeAdminSearch(input.q);
     const where = q
       ? {
           OR: [
@@ -1382,14 +1471,19 @@ export const platformProvisioningService = {
     if (user.memberships.length > 0) {
       // Sole owner = no OTHER owner membership on that workspace.
       const workspaceIds = user.memberships.map((m) => m.workspaceId);
-      const otherOwners = await prisma.workspaceMember.findMany({
+      const otherOwners = await prisma.workspaceMember.groupBy({
+        by: ["workspaceId"],
         where: { workspaceId: { in: workspaceIds }, role: "OWNER", userId: { not: user.id } },
-        select: { workspaceId: true },
       });
       const covered = new Set(otherOwners.map((m) => m.workspaceId));
       const soleOwned = user.memberships.filter((m) => !covered.has(m.workspaceId));
       if (soleOwned.length > 0) {
-        const names = soleOwned.map((m) => m.workspace.name).join(", ");
+        const names =
+          soleOwned
+            .slice(0, 10)
+            .map((m) => m.workspace.name)
+            .join(", ") +
+          (soleOwned.length > 10 ? ` and ${soleOwned.length - 10} more` : "");
         throw new AppError(
           `This user is the sole owner of: ${names}. Transfer ownership first (workspace Edit), then delete.`,
           "USER_DELETE_BLOCKED",

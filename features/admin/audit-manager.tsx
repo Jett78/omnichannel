@@ -1,6 +1,6 @@
 "use client";
 
-import { Search, X } from "lucide-react";
+import { CircleAlert, ScrollText, Search, SearchX, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { PaginationBar } from "@/components/pagination-bar";
@@ -55,18 +55,61 @@ const ACTION_LABELS: Record<string, string> = {
   "workspace.updated": "Workspace updated",
 };
 
-function actionLabel(action: string): string {
+export function actionLabel(action: string): string {
   const known = ACTION_LABELS[action];
   if (known) return known;
   const words = action.replace(/[._]+/g, " ").trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : action;
 }
 
-function metadataSummary(metadata: unknown): string | null {
+function humanizeKey(key: string): string {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[._-]+/g, " ")
+    .trim()
+    .toLowerCase();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : key;
+}
+
+function metadataValue(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (Array.isArray(value)) return value.map(metadataValue).join(", ");
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+/**
+ * Metadata as readable "Label: value" pairs (max 3 shown) instead
+ * of raw JSON. The full payload stays available via the title.
+ */
+function metadataPairs(
+  metadata: unknown,
+): { pairs: { label: string; value: string }[]; extra: number; full: string } | null {
   if (metadata === null || metadata === undefined) return null;
-  const text = typeof metadata === "string" ? metadata : JSON.stringify(metadata);
-  if (!text || text === "{}" || text === "null") return null;
-  return text.length > 140 ? `${text.slice(0, 140)}…` : text;
+  if (typeof metadata === "string") {
+    return metadata.trim()
+      ? { pairs: [{ label: "Details", value: metadata }], extra: 0, full: metadata }
+      : null;
+  }
+  if (typeof metadata !== "object") return null;
+  const entries = Object.entries(metadata as Record<string, unknown>).filter(
+    ([, value]) => value !== null && value !== undefined && value !== "",
+  );
+  if (entries.length === 0) return null;
+  return {
+    pairs: entries.slice(0, 3).map(([key, value]) => ({
+      label: humanizeKey(key),
+      value: metadataValue(value),
+    })),
+    extra: Math.max(0, entries.length - 3),
+    full: JSON.stringify(metadata),
+  };
+}
+
+function targetLabel(entry: AuditEntry): string | null {
+  if (!entry.targetType) return null;
+  return humanizeKey(entry.targetType);
 }
 
 /**
@@ -97,11 +140,8 @@ export function AuditManager() {
     });
   const actions = Array.isArray(meta.actions) ? (meta.actions as string[]) : [];
   const retentionDays =
-    typeof meta.retentionDays === "number" && meta.retentionDays > 0
-      ? meta.retentionDays
-      : 365;
-  const retentionLabel =
-    retentionDays === 365 ? "1 year" : `${retentionDays} days`;
+    typeof meta.retentionDays === "number" && meta.retentionDays > 0 ? meta.retentionDays : 365;
+  const retentionLabel = retentionDays === 365 ? "1 year" : `${retentionDays} days`;
 
   // Debounce search typing into one server request.
   useEffect(() => {
@@ -124,23 +164,25 @@ export function AuditManager() {
     setPage(1);
   }
 
-  if (initialLoading) return <AdminListSkeleton rows={8} />;
-
   return (
-    <>
+    <div className="flex flex-col gap-4">
       {loadError ? (
-        <div className="border-destructive/40 bg-destructive/5 flex flex-wrap items-center gap-3 rounded-2xl border px-4 py-3">
+        <div className="border-destructive/40 bg-destructive/5 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3">
+          <CircleAlert className="text-destructive size-4 shrink-0" aria-hidden />
           <p className="text-destructive text-sm" role="alert">
             {loadError}
             {items.length > 0 ? " Showing the last loaded data." : ""}
           </p>
-          <Button type="button" variant="outline" size="sm" onClick={retry}>
+          <Button type="button" variant="outline" size="sm" className="shadow-none" onClick={retry}>
             Retry
           </Button>
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-end gap-3">
+      <section
+        className="bg-card flex flex-wrap items-end gap-3 rounded-xl border p-4"
+        aria-label="Filter audit log"
+      >
         <div className="relative min-w-56 flex-1 sm:max-w-sm">
           <Label htmlFor="audit-search" className="sr-only">
             Search audit log
@@ -151,7 +193,7 @@ export function AuditManager() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search actor, action, target…"
-            className="pl-8"
+            className="pl-8 shadow-none"
           />
         </div>
         <div>
@@ -160,7 +202,7 @@ export function AuditManager() {
           </Label>
           <select
             id="audit-action-filter"
-            className="border-input bg-background h-9 rounded-md border px-3 text-sm"
+            className="border-input bg-background focus-visible:border-ring focus-visible:ring-ring/50 h-9 w-full rounded-md border px-3 text-sm shadow-none outline-none focus-visible:ring-[3px] sm:w-auto"
             value={actionFilter}
             onChange={(e) => {
               setActionFilter(e.target.value);
@@ -188,7 +230,7 @@ export function AuditManager() {
               setFrom(e.target.value);
               setPage(1);
             }}
-            className="mt-1 h-9 w-auto"
+            className="mt-1 h-9 w-full shadow-none tabular-nums sm:w-auto"
           />
         </div>
         <div>
@@ -204,7 +246,7 @@ export function AuditManager() {
               setTo(e.target.value);
               setPage(1);
             }}
-            className="mt-1 h-9 w-auto"
+            className="mt-1 h-9 w-full shadow-none tabular-nums sm:w-auto"
           />
         </div>
         {filtersActive ? (
@@ -213,80 +255,167 @@ export function AuditManager() {
             Clear filters
           </Button>
         ) : null}
-      </div>
-
-      <p className="text-muted-foreground text-xs">
-        Entries older than {retentionLabel} are automatically deleted.
-      </p>
-
-      <section className="bg-card rounded-2xl border" aria-label="Platform audit entries">
-        {items.length === 0 ? (
-          <p className="text-muted-foreground px-4 py-10 text-center text-sm">
-            {filtersActive
-              ? "No audit entries match these filters."
-              : "No platform actions recorded yet."}
-          </p>
-        ) : (
-          <>
-            <ul className="divide-y">
-              {items.map((entry) => {
-                const summary = metadataSummary(entry.metadata);
-                return (
-                  <li
-                    key={entry.id}
-                    className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-4 py-3 sm:px-5"
-                  >
-                    <span className="bg-muted rounded-md px-1.5 py-0.5 text-xs font-medium">
-                      {actionLabel(entry.action)}
-                    </span>
-                    <span className="text-muted-foreground font-mono text-[11px]">
-                      {entry.action}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-sm">
-                      {entry.actorEmail}
-                      {entry.targetType ? (
-                        <span className="text-muted-foreground">
-                          {" "}
-                          → {entry.targetType}
-                          {entry.targetId ? ` ${entry.targetId}` : ""}
-                        </span>
-                      ) : null}
-                      {summary ? (
-                        <span className="text-muted-foreground block truncate font-mono text-[11px]">
-                          {summary}
-                        </span>
-                      ) : null}
-                    </span>
-                    <time className="text-muted-foreground shrink-0 text-xs tabular-nums">
-                      {new Date(entry.createdAt).toLocaleString("en-GB", {
-                        day: "numeric",
-                        month: "short",
-                        year: "numeric",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </time>
-                  </li>
-                );
-              })}
-            </ul>
-            <div className="border-t px-4 py-3 sm:px-5">
-              <PaginationBar
-                page={page}
-                pageCount={totalPages}
-                onPageChange={setPage}
-                summary={
-                  <>
-                    Showing {(page - 1) * ADMIN_PAGE_SIZE + 1}–
-                    {Math.min(page * ADMIN_PAGE_SIZE, total)} of {total} entr
-                    {total === 1 ? "y" : "ies"}
-                  </>
-                }
-              />
-            </div>
-          </>
-        )}
+        <span
+          className="text-muted-foreground ml-auto pb-2 text-xs tabular-nums"
+          aria-live="polite"
+        >
+          {total} entr{total === 1 ? "y" : "ies"}
+        </span>
+        <p className="text-muted-foreground w-full text-xs">
+          Entries older than {retentionLabel} are automatically deleted.
+        </p>
       </section>
-    </>
+
+      {initialLoading ? (
+        <AdminListSkeleton rows={8} />
+      ) : (
+        <section
+          className="bg-card overflow-hidden rounded-xl border"
+          aria-label="Platform audit entries"
+        >
+          {items.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
+              {filtersActive ? (
+                <SearchX className="text-muted-foreground size-5" aria-hidden />
+              ) : (
+                <ScrollText className="text-muted-foreground size-5" aria-hidden />
+              )}
+              <p className="text-sm font-medium">
+                {filtersActive ? "No entries match these filters" : "No actions recorded yet"}
+              </p>
+              <p className="text-muted-foreground max-w-sm text-sm">
+                {filtersActive
+                  ? "Try a different search, action, or date range."
+                  : "Platform actions such as plan changes and grants will appear here."}
+              </p>
+              {filtersActive ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-1 shadow-none"
+                  onClick={clearFilters}
+                >
+                  Clear filters
+                </Button>
+              ) : null}
+            </div>
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[820px] text-sm">
+                  <thead>
+                    <tr className="bg-muted/30 text-muted-foreground border-b text-left text-[11px] tracking-wide uppercase">
+                      <th scope="col" className="px-4 py-2.5 font-medium sm:px-5">
+                        Action
+                      </th>
+                      <th scope="col" className="px-3 py-2.5 font-medium">
+                        Actor
+                      </th>
+                      <th scope="col" className="px-3 py-2.5 font-medium">
+                        Target
+                      </th>
+                      <th scope="col" className="px-3 py-2.5 font-medium">
+                        Details
+                      </th>
+                      <th
+                        scope="col"
+                        className="px-3 py-2.5 pr-4 font-medium whitespace-nowrap sm:pr-5"
+                      >
+                        When
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {items.map((entry) => {
+                      const meta = metadataPairs(entry.metadata);
+                      const target = targetLabel(entry);
+                      return (
+                        <tr key={entry.id} className="hover:bg-muted/30 align-top">
+                          <td className="px-4 py-3 sm:px-5">
+                            <span className="bg-muted inline-block rounded-md px-1.5 py-0.5 text-xs font-medium whitespace-nowrap">
+                              {actionLabel(entry.action)}
+                            </span>
+                          </td>
+                          <td className="max-w-48 px-3 py-3">
+                            <span className="block truncate" title={entry.actorEmail}>
+                              {entry.actorEmail}
+                            </span>
+                          </td>
+                          <td className="max-w-44 px-3 py-3">
+                            {target ? (
+                              <>
+                                <span className="block font-medium">{target}</span>
+                                {entry.targetId ? (
+                                  <span
+                                    className="text-muted-foreground block truncate font-mono text-[11px]"
+                                    title={entry.targetId}
+                                  >
+                                    {entry.targetId}
+                                  </span>
+                                ) : null}
+                              </>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </td>
+                          <td className="max-w-72 px-3 py-3">
+                            {meta ? (
+                              <span className="block" title={meta.full}>
+                                {meta.pairs.map((pair) => (
+                                  <span key={pair.label} className="block truncate text-xs">
+                                    <span className="text-muted-foreground">{pair.label}:</span>{" "}
+                                    <span className="font-medium">{pair.value}</span>
+                                  </span>
+                                ))}
+                                {meta.extra > 0 ? (
+                                  <span className="text-muted-foreground block text-xs">
+                                    +{meta.extra} more
+                                  </span>
+                                ) : null}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-3 pr-4 whitespace-nowrap sm:pr-5">
+                            <time
+                              dateTime={entry.createdAt}
+                              className="text-muted-foreground text-xs tabular-nums"
+                            >
+                              {new Date(entry.createdAt).toLocaleString("en-GB", {
+                                day: "numeric",
+                                month: "short",
+                                year: "numeric",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </time>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="border-t px-4 py-3 sm:px-5">
+                <PaginationBar
+                  page={page}
+                  pageCount={totalPages}
+                  onPageChange={setPage}
+                  summary={
+                    <>
+                      Showing {(page - 1) * ADMIN_PAGE_SIZE + 1}–
+                      {Math.min(page * ADMIN_PAGE_SIZE, total)} of {total} entr
+                      {total === 1 ? "y" : "ies"}
+                    </>
+                  }
+                />
+              </div>
+            </>
+          )}
+        </section>
+      )}
+    </div>
   );
 }

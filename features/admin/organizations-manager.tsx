@@ -1,7 +1,9 @@
 "use client";
 
 import {
+  AlertCircle,
   Building2,
+  CheckCircle2,
   Eye,
   EyeOff,
   Layers,
@@ -26,6 +28,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { PaginationBar } from "@/components/pagination-bar";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -69,6 +72,8 @@ export interface AdminOrganizationRow {
   /** Effective workspaces.max (null = unlimited or no plan). */
   workspaceLimit: number | null;
   enforcementMode: string;
+  /** Nested list capped server-side; workspaceCount is the true total. */
+  workspacesTruncated?: boolean;
   workspaces: {
     id: string;
     name: string;
@@ -119,6 +124,21 @@ function dateLabel(value: string | Date | null): string {
     : "";
 }
 
+/** Plan badge colour follows subscription status, not just plan name. */
+function planBadgeClass(status: string | null): string {
+  if (status === "ACTIVE")
+    return "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400";
+  if (status === "PAST_DUE")
+    return "bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400";
+  if (status === "READ_ONLY" || status === "SUSPENDED")
+    return "bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300";
+  return "bg-muted text-muted-foreground";
+}
+
+function planStatusLabel(status: string | null): string {
+  return status ? status.replaceAll("_", " ") : "";
+}
+
 interface OnboardResult {
   organization: { name: string };
   owner: { name: string; email: string; created: boolean; emailSent: boolean | null };
@@ -154,33 +174,50 @@ function DeletedOrganizationsList({
   onPurge: (organization: AdminDeletedOrganizationRow) => void;
 }) {
   return (
-    <section aria-label="Deleted organizations" className="flex flex-col gap-2.5">
-      <h3 className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm font-semibold">
-        <Trash2 className="size-4" /> Deleted organizations
-        <span className="text-xs font-normal">
-          — access cut, data kept; restore brings everything back
-        </span>
-      </h3>
-      <ul className="bg-card divide-y overflow-hidden rounded-2xl border">
+    <section aria-label="Deleted organizations" className="flex min-w-0 flex-col gap-2.5">
+      <div>
+        <h3 className="flex flex-wrap items-center gap-2 text-base font-semibold tracking-tight">
+          <Trash2 className="text-muted-foreground size-4" aria-hidden="true" />
+          Deleted organizations
+          <Badge variant="muted" className="tabular-nums">
+            {organizations.length}
+          </Badge>
+        </h3>
+        <p className="text-muted-foreground mt-0.5 text-sm">
+          Access is cut but data is kept — restore brings everything back.
+        </p>
+      </div>
+      <ul className="bg-card divide-y overflow-hidden rounded-xl border">
         {organizations.map((organization) => (
           <li
             key={organization.id}
-            className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3 sm:px-5"
+            className="hover:bg-muted/30 flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-3.5 transition-colors sm:px-6"
           >
-            <span className="min-w-0 flex-1">
+            <span className="min-w-0 flex-1 basis-56">
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="truncate text-sm font-medium">{organization.name}</span>
                 <span className="rounded-full bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700 dark:bg-red-500/10 dark:text-red-300">
+                  Deleted
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-xs font-medium ${planBadgeClass(organization.planStatus)}`}
+                >
                   {organization.planName
-                    ? `${organization.planName} · ${organization.planStatus}`
+                    ? organization.planStatus
+                      ? `${organization.planName} · ${planStatusLabel(organization.planStatus)}`
+                      : organization.planName
                     : "No plan assigned"}
                 </span>
               </span>
-              <span className="text-muted-foreground block text-xs">
-                Deleted {dateLabel(organization.deletedAt)}
+              <span className="text-muted-foreground mt-0.5 block text-xs tabular-nums">
+                <span className="font-mono">/{organization.slug}</span> · Deleted{" "}
+                {dateLabel(organization.deletedAt)}
                 {organization.deletedByEmail ? ` by ${organization.deletedByEmail}` : ""} ·{" "}
                 {organization.workspaceCount} workspace
-                {organization.workspaceCount === 1 ? "" : "s"}
+                {organization.workspaceCount === 1 ? "" : "s"} · {organization.channelCount} channel
+                {organization.channelCount === 1 ? "" : "s"} · {organization.conversationCount}{" "}
+                conversation
+                {organization.conversationCount === 1 ? "" : "s"}
               </span>
             </span>
             <Button
@@ -188,6 +225,7 @@ function DeletedOrganizationsList({
               variant="outline"
               size="sm"
               disabled={restorePending === organization.id}
+              aria-label={`Restore ${organization.name}`}
               onClick={() => onRestore(organization.id)}
             >
               <RotateCcw className="size-4" />
@@ -197,7 +235,8 @@ function DeletedOrganizationsList({
               type="button"
               variant="ghost"
               size="sm"
-              className="text-destructive hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-500/10 dark:hover:text-red-300"
+              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+              aria-label={`Permanently delete ${organization.name}`}
               onClick={() => onPurge(organization)}
             >
               <Trash2 className="size-4" />
@@ -207,7 +246,11 @@ function DeletedOrganizationsList({
         ))}
       </ul>
       {restoreError ? (
-        <p className="text-destructive text-sm" role="alert">
+        <p
+          className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm"
+          role="alert"
+        >
+          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           {restoreError}
         </p>
       ) : null}
@@ -489,15 +532,18 @@ export function OrganizationsManager() {
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <section className="bg-card rounded-2xl border p-4 sm:p-5" aria-label="Onboard customer">
-        <h3 className="text-sm font-semibold">Onboard customer</h3>
-        <p className="text-muted-foreground mt-0.5 text-xs">
+    <div className="flex min-w-0 flex-col gap-5 sm:gap-6">
+      <section className="bg-card min-w-0 rounded-xl border p-5 sm:p-6" aria-label="Onboard customer">
+        <h3 className="text-base font-semibold tracking-tight">Onboard customer</h3>
+        <p className="text-muted-foreground mt-1 max-w-2xl text-sm leading-relaxed">
           Creates the organization, the owner&apos;s account and their workspace in one go. The
           owner gets an email to set their own password (valid 7 days); if that email already has an
           account, it becomes the owner instead.
         </p>
-        <form onSubmit={(e) => void onboardCustomer(e)} className="mt-4 grid gap-3 sm:grid-cols-2">
+        <form
+          onSubmit={(e) => void onboardCustomer(e)}
+          className="mt-5 grid gap-x-4 gap-y-4 sm:grid-cols-2"
+        >
           <div>
             <Label htmlFor="onboard-org-name">Organization name</Label>
             <Input
@@ -548,14 +594,19 @@ export function OrganizationsManager() {
               value={onboard.ownerEmail}
               onChange={(e) => setOnboard((prev) => ({ ...prev, ownerEmail: e.target.value }))}
               placeholder="customer@company.com"
+              autoComplete="email"
+              aria-describedby="onboard-owner-email-help"
               required
             />
+            <p id="onboard-owner-email-help" className="text-muted-foreground mt-1.5 text-xs">
+              They set their own password from the email link — no password passes through you.
+            </p>
           </div>
           <div>
             <Label htmlFor="onboard-plan">Plan (optional)</Label>
             <select
               id="onboard-plan"
-              className="border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm"
+              className="border-input bg-background focus-visible:ring-ring/50 mt-1.5 h-9 w-full rounded-md border px-3 text-sm outline-none focus-visible:ring-[3px]"
               value={onboardPlan.planId}
               onChange={(e) => setOnboardPlan((prev) => ({ ...prev, planId: e.target.value }))}
             >
@@ -576,33 +627,45 @@ export function OrganizationsManager() {
               />
             </div>
           ) : (
-            <p className="text-muted-foreground self-end pb-2 text-xs">
-              Pick a plan if the customer has already paid — choose how many months, or a custom
-              expiry date.
+            <p className="text-muted-foreground self-end pb-2 text-xs leading-relaxed">
+              Pick a plan if the customer has already paid — then choose how many months, or a
+              custom expiry date.
             </p>
           )}
-          <div className="sm:col-span-2">
-            <Button type="submit" disabled={onboardPending}>
+          <div className="border-t pt-4 sm:col-span-2">
+            <Button type="submit" disabled={onboardPending} className="w-full sm:w-auto">
               <UserPlus className="size-4" />
               {onboardPending ? "Onboarding…" : "Onboard customer"}
             </Button>
           </div>
         </form>
         {onboardError ? (
-          <p className="text-destructive mt-3 text-sm" role="alert">
+          <p
+            className="border-destructive/40 bg-destructive/5 text-destructive mt-4 flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm"
+            role="alert"
+          >
+            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             {onboardError}
           </p>
         ) : null}
-        {onboardNotice ? <p className="mt-3 text-sm text-emerald-600">{onboardNotice}</p> : null}
+        {onboardNotice ? (
+          <p
+            className="mt-4 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+            role="status"
+          >
+            <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            {onboardNotice}
+          </p>
+        ) : null}
       </section>
 
       {list.initialLoading || aliveTotal > 0 || deletedTotal > 0 ? (
         <section
-          className="bg-card flex flex-col gap-3 rounded-2xl border p-4 sm:p-5"
+          className="bg-card flex flex-col gap-3 rounded-xl border p-5 sm:p-6"
           aria-label="Search and filter organizations"
         >
           <div className="flex flex-wrap items-center gap-3">
-            <div className="relative min-w-56 flex-1">
+            <div className="relative min-w-0 flex-1 basis-56">
               <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
               <Label htmlFor="org-search" className="sr-only">
                 Search organizations
@@ -621,7 +684,7 @@ export function OrganizationsManager() {
               </Label>
               <select
                 id="org-plan-filter"
-                className="border-input bg-background h-9 rounded-md border px-3 text-sm"
+                className="border-input bg-background focus-visible:ring-ring/50 h-9 rounded-md border px-3 text-sm outline-none focus-visible:ring-[3px]"
                 value={planFilter}
                 onChange={(e) => {
                   setPlanFilter(e.target.value);
@@ -654,6 +717,7 @@ export function OrganizationsManager() {
                 <button
                   key={value}
                   type="button"
+                  aria-pressed={statusFilter === value}
                   onClick={() => {
                     setStatusFilter(value);
                     setPage(1);
@@ -661,11 +725,11 @@ export function OrganizationsManager() {
                   className={
                     value === "DELETED"
                       ? statusFilter === value
-                        ? "rounded-full bg-red-600 px-3 py-1 text-xs font-medium text-white"
-                        : "bg-card rounded-full border border-red-200 px-3 py-1 text-xs font-medium text-red-600 hover:text-red-700 dark:border-red-500/30 dark:text-red-400 dark:hover:text-red-300"
+                        ? "focus-visible:ring-ring/50 inline-flex h-8 items-center rounded-full bg-red-600 px-3 text-xs font-medium text-white outline-none focus-visible:ring-[3px]"
+                        : "bg-card focus-visible:ring-ring/50 inline-flex h-8 items-center rounded-full border border-red-200 px-3 text-xs font-medium text-red-600 outline-none transition-colors hover:bg-red-50 hover:text-red-700 focus-visible:ring-[3px] dark:border-red-500/30 dark:text-red-400 dark:hover:bg-red-500/10 dark:hover:text-red-300"
                       : statusFilter === value
-                        ? "bg-indigo-600 rounded-full px-3 py-1 text-xs font-medium text-white"
-                        : "bg-card text-muted-foreground hover:text-foreground rounded-full border px-3 py-1 text-xs font-medium"
+                        ? "bg-primary text-primary-foreground focus-visible:ring-ring/50 inline-flex h-8 items-center rounded-full px-3 text-xs font-medium outline-none focus-visible:ring-[3px]"
+                        : "bg-card text-muted-foreground hover:text-foreground hover:border-primary/40 focus-visible:ring-ring/50 inline-flex h-8 items-center rounded-full border px-3 text-xs font-medium outline-none transition-colors focus-visible:ring-[3px]"
                   }
                 >
                   {value === "ALL"
@@ -674,7 +738,7 @@ export function OrganizationsManager() {
                       ? "No plan"
                       : value === "DELETED"
                         ? "Deleted"
-                        : value.replace("_", " ")}
+                        : value.replaceAll("_", " ")}
                 </button>
               ),
             )}
@@ -690,8 +754,9 @@ export function OrganizationsManager() {
       ) : null}
 
       {list.loadError ? (
-        <div className="border-destructive/40 bg-destructive/5 flex flex-wrap items-center gap-3 rounded-2xl border px-4 py-3">
-          <p className="text-destructive text-sm" role="alert">
+        <div className="border-destructive/40 bg-destructive/5 flex flex-wrap items-center gap-3 rounded-xl border px-5 py-4">
+          <p className="text-destructive flex items-start gap-2 text-sm" role="alert">
+            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             {list.loadError}
           </p>
           <Button type="button" variant="outline" size="sm" onClick={list.retry}>
@@ -703,18 +768,42 @@ export function OrganizationsManager() {
       {list.initialLoading ? (
         <AdminListSkeleton />
       ) : (
-        <div className={list.loading ? "flex flex-col gap-6 opacity-60" : "flex flex-col gap-6"}>
+        <div
+          aria-busy={list.loading || undefined}
+          className={
+            list.loading
+              ? "flex min-w-0 flex-col gap-5 opacity-60 transition-opacity sm:gap-6"
+              : "flex min-w-0 flex-col gap-5 transition-opacity sm:gap-6"
+          }
+        >
           {isDeletedView ? (
             deletedTotal === 0 ? (
-              <p className="text-muted-foreground bg-card rounded-2xl border px-4 py-10 text-center text-sm">
-                No deleted organizations.
-              </p>
+              <div className="bg-card flex flex-col items-center gap-2 rounded-xl border px-5 py-12 text-center">
+                <span className="bg-muted text-muted-foreground flex size-10 items-center justify-center rounded-xl">
+                  <Trash2 className="size-5" aria-hidden="true" />
+                </span>
+                <p className="text-sm font-medium">No deleted organizations</p>
+                <p className="text-muted-foreground max-w-sm text-sm">
+                  Deleted organizations land here, where they can be restored or permanently
+                  removed.
+                </p>
+              </div>
             ) : visibleDeletedOrganizations.length === 0 ? (
-              <div className="bg-card flex flex-col items-center gap-3 rounded-2xl border px-4 py-10 text-center">
-                <p className="text-muted-foreground text-sm">
+              <div className="bg-card flex flex-col items-center gap-2 rounded-xl border px-5 py-12 text-center">
+                <span className="bg-muted text-muted-foreground flex size-10 items-center justify-center rounded-xl">
+                  <Search className="size-5" aria-hidden="true" />
+                </span>
+                <p className="text-sm font-medium">No matches</p>
+                <p className="text-muted-foreground max-w-sm text-sm">
                   No deleted organizations match this search and filters.
                 </p>
-                <Button type="button" variant="outline" size="sm" onClick={clearFilters}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-1"
+                  onClick={clearFilters}
+                >
                   <X className="size-4" />
                   Clear filters
                 </Button>
@@ -729,12 +818,23 @@ export function OrganizationsManager() {
               />
             )
           ) : aliveTotal === 0 && !filtersActive ? (
-            <p className="text-muted-foreground bg-card rounded-2xl border px-4 py-10 text-center text-sm">
-              No organizations yet. Create the first customer organization above.
-            </p>
+            <div className="bg-card flex flex-col items-center gap-2 rounded-xl border px-5 py-12 text-center">
+              <span className="bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-300 flex size-10 items-center justify-center rounded-xl">
+                <Building2 className="size-5" aria-hidden="true" />
+              </span>
+              <p className="text-sm font-medium">No organizations yet</p>
+              <p className="text-muted-foreground max-w-sm text-sm">
+                Onboard the first customer above — organization, owner and workspace are created
+                together.
+              </p>
+            </div>
           ) : visibleOrganizations.length === 0 ? (
-            <div className="bg-card flex flex-col items-center gap-3 rounded-2xl border px-4 py-10 text-center">
-              <p className="text-muted-foreground text-sm">
+            <div className="bg-card flex flex-col items-center gap-2 rounded-xl border px-5 py-12 text-center">
+              <span className="bg-muted text-muted-foreground flex size-10 items-center justify-center rounded-xl">
+                <Search className="size-5" aria-hidden="true" />
+              </span>
+              <p className="text-sm font-medium">No matches</p>
+              <p className="text-muted-foreground max-w-sm text-sm">
                 No organizations match this search and filters.
               </p>
               <Button type="button" variant="outline" size="sm" onClick={clearFilters}>
@@ -757,11 +857,11 @@ export function OrganizationsManager() {
                   key={organization.id}
                   // No overflow-hidden: the owner combobox dropdown must
                   // escape the card bottom. Header band rounds its own top.
-                  className="bg-card rounded-2xl border"
+                  className="bg-card min-w-0 rounded-xl border"
                   aria-label={`Organization ${organization.name}`}
                 >
                   {/* Organization header — the customer. Workspaces nest below. */}
-                  <div className="bg-muted/30 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-t-2xl border-b px-4 py-4 sm:px-5">
+                  <div className="bg-muted/30 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-t-xl border-b px-5 py-4 sm:px-6">
                     <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-300">
                       <Building2 className="size-5" />
                     </span>
@@ -772,17 +872,27 @@ export function OrganizationsManager() {
                         </span>
                         <Link
                           href="/admin/subscriptions"
-                          className="bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300 rounded-full px-2 py-0.5 text-xs font-medium"
+                          className={`focus-visible:ring-ring/50 rounded-full px-2 py-0.5 text-xs font-medium outline-none focus-visible:ring-[3px] ${planBadgeClass(organization.planStatus)}`}
                           title="Manage subscription"
+                          aria-label={`Plan for ${organization.name}: ${
+                            organization.planName
+                              ? `${organization.planName}, ${planStatusLabel(organization.planStatus)}`
+                              : "no plan assigned"
+                          }. Manage subscription`}
                         >
                           {organization.planName
-                            ? `${organization.planName} · ${organization.planStatus}`
+                            ? organization.planStatus
+                              ? `${organization.planName} · ${planStatusLabel(organization.planStatus)}`
+                              : organization.planName
                             : "No plan assigned"}
                         </Link>
                       </div>
-                      <h3 className="mt-0.5 truncate text-base font-semibold">
+                      <h3 className="mt-0.5 truncate text-base font-semibold tracking-tight">
                         {organization.name}
                       </h3>
+                      <p className="text-muted-foreground truncate font-mono text-xs">
+                        /{organization.slug}
+                      </p>
                     </div>
                     <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
                       Customer since {dateLabel(organization.createdAt)}
@@ -792,6 +902,7 @@ export function OrganizationsManager() {
                       variant="ghost"
                       size="sm"
                       className="text-destructive hover:bg-destructive/10 hover:text-destructive shrink-0"
+                      aria-label={`Delete ${organization.name}`}
                       onClick={() => {
                         setDeleteTarget(organization);
                         setDeletePassword("");
@@ -804,7 +915,7 @@ export function OrganizationsManager() {
                     </Button>
                   </div>
 
-                  <div className="flex flex-col gap-4 px-4 py-4 sm:px-5">
+                  <div className="flex flex-col gap-4 px-5 py-5 sm:px-6">
                     {/* Workspaces belonging to this organization */}
                     <div>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -816,15 +927,50 @@ export function OrganizationsManager() {
                             : ""}
                         </span>
                         {workspaceLimitReached ? (
-                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
+                          <Badge variant="warning">
                             {organization.planName ?? "Plan"} workspace limit reached
-                          </span>
+                          </Badge>
                         ) : null}
                         <span className="text-muted-foreground ml-auto text-xs tabular-nums">
                           {organization.memberCount} member
                           {organization.memberCount === 1 ? "" : "s"} across this organization
                         </span>
                       </div>
+
+                      {organization.workspaceLimit !== null ? (
+                        <div className="mt-2.5 flex items-center gap-3">
+                          <div
+                            className="bg-muted h-1.5 min-w-0 flex-1 overflow-hidden rounded-full"
+                            role="progressbar"
+                            aria-label={`Workspaces used by ${organization.name}`}
+                            aria-valuemin={0}
+                            aria-valuemax={organization.workspaceLimit}
+                            aria-valuenow={Math.min(
+                              organization.workspaceCount,
+                              organization.workspaceLimit,
+                            )}
+                          >
+                            <div
+                              className={`h-full rounded-full ${
+                                workspaceLimitReached ? "bg-amber-500" : "bg-primary"
+                              }`}
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  organization.workspaceLimit > 0
+                                    ? (organization.workspaceCount / organization.workspaceLimit) *
+                                        100
+                                    : 100,
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                          <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+                            {organization.workspaceCount} of {organization.workspaceLimit} plan
+                            workspaces
+                          </span>
+                        </div>
+                      ) : null}
 
                       {organization.workspaces.length === 0 ? (
                         <p className="text-muted-foreground bg-muted/30 mt-2.5 rounded-xl border border-dashed px-3.5 py-4 text-sm">
@@ -835,7 +981,7 @@ export function OrganizationsManager() {
                           {organization.workspaces.map((workspace) => (
                             <li
                               key={workspace.id}
-                              className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2.5 ${
+                              className={`hover:bg-card flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-3 transition-colors ${
                                 workspace.suspendedAt ? "opacity-60" : ""
                               }`}
                             >
@@ -879,9 +1025,7 @@ export function OrganizationsManager() {
                                     <span className="break-all">({workspace.owner.email})</span>
                                   </>
                                 ) : (
-                                  <span className="text-amber-600 dark:text-amber-400">
-                                    No owner
-                                  </span>
+                                  <Badge variant="warning">No owner</Badge>
                                 )}
                               </span>
                               <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
@@ -907,10 +1051,17 @@ export function OrganizationsManager() {
                           ))}
                         </ul>
                       )}
+                      {organization.workspacesTruncated ? (
+                        <p className="text-muted-foreground mt-2 text-xs">
+                          Showing first {organization.workspaces.length} of{" "}
+                          {organization.workspaceCount} workspaces — use the Workspaces page to
+                          search all of them.
+                        </p>
+                      ) : null}
                     </div>
 
                     <form
-                      className="bg-muted/30 flex flex-wrap items-end gap-3 rounded-xl border p-3.5"
+                      className="bg-muted/30 flex flex-wrap items-end gap-3 rounded-xl border p-4"
                       onSubmit={(e) => {
                         e.preventDefault();
                         void createWorkspace(organization.id);
@@ -924,7 +1075,7 @@ export function OrganizationsManager() {
                             : `Creates a new workspace under ${organization.name}.${organization.workspaceLimit !== null ? ` ${organization.workspaceCount} of ${organization.workspaceLimit} plan workspaces in use.` : ""}`}
                         </p>
                       </div>
-                      <div className="min-w-48 flex-1">
+                      <div className="min-w-0 flex-1 basis-48">
                         <Label htmlFor={`ws-name-${organization.id}`}>Workspace name</Label>
                         <Input
                           id={`ws-name-${organization.id}`}
@@ -942,7 +1093,7 @@ export function OrganizationsManager() {
                           maxLength={80}
                         />
                       </div>
-                      <div className="min-w-56 flex-1">
+                      <div className="min-w-0 flex-1 basis-56">
                         <Label htmlFor={`ws-owner-${organization.id}`}>Owner</Label>
                         <UserPicker
                           id={`ws-owner-${organization.id}`}
@@ -965,7 +1116,11 @@ export function OrganizationsManager() {
                         {workspacePending === organization.id ? "Creating…" : "Create workspace"}
                       </Button>
                       {error ? (
-                        <p className="text-destructive w-full text-sm" role="alert">
+                        <p
+                          className="border-destructive/40 bg-destructive/5 text-destructive flex w-full items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm"
+                          role="alert"
+                        >
+                          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                           {error}
                         </p>
                       ) : null}
@@ -1004,7 +1159,7 @@ export function OrganizationsManager() {
               —{" "}
               <button
                 type="button"
-                className="font-medium underline underline-offset-2"
+                className="focus-visible:ring-ring/50 rounded-sm font-medium underline underline-offset-2 outline-none focus-visible:ring-[3px]"
                 onClick={() => {
                   setStatusFilter("DELETED");
                   setPage(1);
@@ -1033,11 +1188,10 @@ export function OrganizationsManager() {
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {deleteTarget?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              This is a soft delete. Members immediately lose access to its{" "}
-              {deleteTarget?.workspaceCount} workspace
-              {deleteTarget?.workspaceCount === 1 ? "" : "s"}, its channels stop processing and
-              sending messages. All data is kept, and you can restore the organization later from
-              the Deleted filter above.
+              This is a soft delete — reversible, with all data kept. Members immediately lose
+              access to its {deleteTarget?.workspaceCount} workspace
+              {deleteTarget?.workspaceCount === 1 ? "" : "s"}, and its channels stop processing and
+              sending messages. Restore it later from the Deleted filter.
               {deleteTarget?.currentAdminIsMember
                 ? " You are a member of this organization, so you will lose that workspace access too (the admin console is unaffected)."
                 : ""}
@@ -1060,20 +1214,34 @@ export function OrganizationsManager() {
                   onChange={(e) => setDeletePassword(e.target.value)}
                   placeholder="Enter your account password to confirm"
                   autoComplete="current-password"
+                  aria-describedby={
+                    deleteError
+                      ? "delete-org-password-help delete-org-error"
+                      : "delete-org-password-help"
+                  }
+                  aria-invalid={deleteError ? true : undefined}
                   className="pr-10"
                 />
                 <button
                   type="button"
                   aria-label={showDeletePassword ? "Hide password" : "Show password"}
-                  className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2.5 -translate-y-1/2"
+                  className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 absolute top-1/2 right-2.5 -translate-y-1/2 rounded-sm outline-none focus-visible:ring-[3px]"
                   onClick={() => setShowDeletePassword((prev) => !prev)}
                 >
                   {showDeletePassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
                 </button>
               </div>
+              <p id="delete-org-password-help" className="text-muted-foreground mt-1.5 text-xs">
+                Confirm with your own account password — nothing is deleted until it checks out.
+              </p>
             </div>
             {deleteError ? (
-              <p className="text-destructive text-sm" role="alert">
+              <p
+                id="delete-org-error"
+                className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm"
+                role="alert"
+              >
+                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 {deleteError}
               </p>
             ) : null}
@@ -1107,14 +1275,37 @@ export function OrganizationsManager() {
           <AlertDialogHeader>
             <AlertDialogTitle>Permanently delete {purgeTarget?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              This cannot be undone. The organization, its {purgeTarget?.workspaceCount} workspace
-              {purgeTarget?.workspaceCount === 1 ? "" : "s"}, {purgeTarget?.channelCount} channel
-              {purgeTarget?.channelCount === 1 ? "" : "s"}, {purgeTarget?.conversationCount}{" "}
-              conversation
-              {purgeTarget?.conversationCount === 1 ? "" : "s"} and messages, and subscriptions are
-              permanently removed from this platform. User accounts remain — only their membership
-              in these workspaces goes.
+              This cannot be undone and there is no restore afterwards. The organization, its
+              workspaces, channels, conversations, messages and subscriptions are permanently
+              removed from this platform. User accounts remain — only their membership in these
+              workspaces goes.
             </AlertDialogDescription>
+            <dl className="grid grid-cols-3 gap-3 rounded-xl border bg-red-50/60 px-4 py-3 text-center dark:bg-red-500/5">
+              <div>
+                <dt className="text-muted-foreground text-[11px] font-semibold tracking-wider uppercase">
+                  Workspaces
+                </dt>
+                <dd className="mt-0.5 text-base font-semibold tabular-nums">
+                  {purgeTarget?.workspaceCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground text-[11px] font-semibold tracking-wider uppercase">
+                  Channels
+                </dt>
+                <dd className="mt-0.5 text-base font-semibold tabular-nums">
+                  {purgeTarget?.channelCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground text-[11px] font-semibold tracking-wider uppercase">
+                  Conversations
+                </dt>
+                <dd className="mt-0.5 text-base font-semibold tabular-nums">
+                  {purgeTarget?.conversationCount}
+                </dd>
+              </div>
+            </dl>
           </AlertDialogHeader>
           <form
             onSubmit={(e) => {
@@ -1133,20 +1324,34 @@ export function OrganizationsManager() {
                   onChange={(e) => setPurgePassword(e.target.value)}
                   placeholder="Enter your account password to confirm"
                   autoComplete="current-password"
+                  aria-describedby={
+                    purgeError
+                      ? "purge-org-password-help purge-org-error"
+                      : "purge-org-password-help"
+                  }
+                  aria-invalid={purgeError ? true : undefined}
                   className="pr-10"
                 />
                 <button
                   type="button"
                   aria-label={showPurgePassword ? "Hide password" : "Show password"}
-                  className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2.5 -translate-y-1/2"
+                  className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 absolute top-1/2 right-2.5 -translate-y-1/2 rounded-sm outline-none focus-visible:ring-[3px]"
                   onClick={() => setShowPurgePassword((prev) => !prev)}
                 >
                   {showPurgePassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
                 </button>
               </div>
+              <p id="purge-org-password-help" className="text-muted-foreground mt-1.5 text-xs">
+                Confirm with your own account password — nothing is deleted until it checks out.
+              </p>
             </div>
             {purgeError ? (
-              <p className="text-destructive text-sm" role="alert">
+              <p
+                id="purge-org-error"
+                className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm"
+                role="alert"
+              >
+                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 {purgeError}
               </p>
             ) : null}

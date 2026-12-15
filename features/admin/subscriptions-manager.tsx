@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, ChevronRight, Search, X } from "lucide-react";
+import { Building2, ChevronRight, CircleAlert, Search, SearchX, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
@@ -17,7 +17,15 @@ import {
   SUBSCRIPTIONS_DEFAULT_PARAMS,
 } from "@/features/admin/admin-queries";
 import { AdminTableSkeleton } from "@/features/admin/admin-skeletons";
-import { adminFetch, formatLimit } from "@/features/admin/plan-format";
+import {
+  adminFetch,
+  billingIntervalLabel,
+  enforcementLabel,
+  formatLimit,
+  formatNpr,
+  subscriptionStatusBadgeVariant,
+  subscriptionStatusLabel,
+} from "@/features/admin/plan-format";
 import {
   DEFAULT_PLAN_DURATION,
   PlanDurationFields,
@@ -75,19 +83,29 @@ export interface PublishedPlanOption {
   prices: { interval: string; amount: number }[];
 }
 
-const selectClass = "border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm";
+const selectClass =
+  "border-input bg-background focus-visible:border-ring focus-visible:ring-ring/50 mt-1.5 h-9 w-full rounded-md border px-3 text-sm shadow-none outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50";
 const STATUSES = ["ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "CANCELLED"];
-
-function statusBadgeVariant(status: string) {
-  return status === "ACTIVE"
-    ? ("success" as const)
-    : status === "CANCELLED"
-      ? ("muted" as const)
-      : ("warning" as const);
-}
 
 function usageLabel(usage: number, limit: number | boolean | null) {
   return typeof limit === "number" ? `${usage} / ${limit}` : `${usage} / ∞`;
+}
+
+function isOver(usage: number, limit: number | boolean | null): boolean {
+  return typeof limit === "number" && usage > limit;
+}
+
+/** "12 days left" / "Expired 3 days ago"; urgent within a week. */
+function expiryHint(currentPeriodEnd: string | null): { label: string; urgent: boolean } | null {
+  if (!currentPeriodEnd) return null;
+  const days = Math.ceil((new Date(currentPeriodEnd).getTime() - Date.now()) / 86_400_000);
+  if (days > 1) return { label: `${days} days left`, urgent: days <= 7 };
+  if (days === 1) return { label: "1 day left", urgent: true };
+  if (days === 0) return { label: "Expires today", urgent: true };
+  return {
+    label: `Expired ${Math.abs(days)} day${Math.abs(days) === 1 ? "" : "s"} ago`,
+    urgent: true,
+  };
 }
 
 /** Raw API row (ISO dates) → rendered row (date labels). */
@@ -218,9 +236,12 @@ export function SubscriptionsTable() {
       const transitions = json?.transitions ?? [];
       setLifecycleResult(
         transitions.length === 0
-          ? "Lifecycle check complete — no transitions."
+          ? "Lifecycle check complete — nothing changed."
           : `Lifecycle check complete — ${transitions
-              .map((t) => `${t.organizationName}: ${t.from} → ${t.to}`)
+              .map(
+                (t) =>
+                  `${t.organizationName}: ${subscriptionStatusLabel(t.from)} → ${subscriptionStatusLabel(t.to)}`,
+              )
               .join(", ")}`,
       );
       // Transitions change statuses, usage enforcement and the
@@ -234,108 +255,153 @@ export function SubscriptionsTable() {
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="button" variant="outline" disabled={pending} onClick={runLifecycle}>
-          Run lifecycle check
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="shadow-none"
+          disabled={pending}
+          onClick={runLifecycle}
+        >
+          {pending ? "Checking…" : "Run lifecycle check"}
         </Button>
-        <p className="text-muted-foreground text-sm">
-          Moves expired periods to past-due, then read-only, then suspended. Also runs daily in the
-          worker.
+        <p className="text-muted-foreground text-xs">
+          Moves expired subscriptions to past due, then read-only, then suspended. Also runs daily
+          automatically.
         </p>
       </div>
       {lifecycleResult ? (
-        <p className="rounded-lg border px-4 py-3 text-sm">{lifecycleResult}</p>
+        <p role="status" className="rounded-xl border px-4 py-3 text-sm">
+          {lifecycleResult}
+        </p>
       ) : null}
       {error ? (
-        <p className="border-destructive/40 bg-destructive/5 text-destructive rounded-lg border px-4 py-3 text-sm">
+        <p
+          role="alert"
+          className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-xl border px-4 py-3 text-sm"
+        >
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
           {error}
         </p>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative min-w-56 flex-1">
-          <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
-          <Label htmlFor="subscription-search" className="sr-only">
-            Search organizations
-          </Label>
-          <Input
-            id="subscription-search"
-            className="pl-8"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by organization name…"
-          />
+      <section
+        className="bg-card flex flex-col gap-3 rounded-xl border p-4"
+        aria-label="Filter subscriptions"
+      >
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative min-w-56 flex-1">
+            <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+            <Label htmlFor="subscription-search" className="sr-only">
+              Search organizations
+            </Label>
+            <Input
+              id="subscription-search"
+              className="pl-8 shadow-none"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by organization name…"
+            />
+          </div>
+          {debouncedSearch.trim() || filter !== "ALL" ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setSearch("");
+                setDebouncedSearch("");
+                setFilter("ALL");
+                setPage(1);
+              }}
+            >
+              <X className="size-4" />
+              Clear filters
+            </Button>
+          ) : null}
+          <span className="text-muted-foreground ml-auto text-xs tabular-nums" aria-live="polite">
+            {list.loading ? "Loading…" : `${list.total} organization${list.total === 1 ? "" : "s"}`}
+          </span>
         </div>
-        {debouncedSearch.trim() ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setSearch("");
-              setDebouncedSearch("");
-              setPage(1);
-            }}
-          >
-            <X className="size-4" />
-            Clear search
-          </Button>
-        ) : null}
-        <span className="text-muted-foreground ml-auto text-xs tabular-nums">
-          {list.loading ? "Loading…" : `${list.total} organization${list.total === 1 ? "" : "s"}`}
-        </span>
-      </div>
+
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by status">
+          {filters.map((value) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => {
+                setFilter(value);
+                setPage(1);
+              }}
+              aria-pressed={filter === value}
+              className={
+                filter === value
+                  ? "bg-primary text-primary-foreground focus-visible:ring-ring/50 h-8 rounded-full px-3 text-xs font-medium outline-none focus-visible:ring-[3px]"
+                  : "bg-card text-muted-foreground hover:text-foreground hover:border-primary/40 focus-visible:ring-ring/50 h-8 rounded-full border px-3 text-xs font-medium outline-none focus-visible:ring-[3px]"
+              }
+            >
+              {value === "ALL"
+                ? "All"
+                : value === "NO_PLAN"
+                  ? "No plan"
+                  : subscriptionStatusLabel(value)}
+            </button>
+          ))}
+        </div>
+      </section>
 
       {list.loadError ? (
-        <div className="border-destructive/40 bg-destructive/5 flex flex-wrap items-center gap-3 rounded-2xl border px-4 py-3">
+        <div className="border-destructive/40 bg-destructive/5 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3">
+          <CircleAlert className="text-destructive size-4 shrink-0" aria-hidden />
           <p className="text-destructive text-sm" role="alert">
             {list.loadError}
           </p>
-          <Button type="button" variant="outline" size="sm" onClick={list.retry}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shadow-none"
+            onClick={list.retry}
+          >
             Retry
           </Button>
         </div>
       ) : null}
 
-      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by status">
-        {filters.map((value) => (
-          <button
-            key={value}
-            type="button"
-            onClick={() => {
-              setFilter(value);
-              setPage(1);
-            }}
-            className={
-              filter === value
-                ? "bg-indigo-600 rounded-full px-3 py-1 text-xs font-medium text-white"
-                : "bg-card text-muted-foreground hover:text-foreground rounded-full border px-3 py-1 text-xs font-medium"
-            }
-          >
-            {value === "ALL" ? "All" : value === "NO_PLAN" ? "No plan" : value.replace("_", " ")}
-          </button>
-        ))}
-      </div>
-
       {list.initialLoading ? (
         <AdminTableSkeleton />
       ) : (
         <section
-          className={`bg-card overflow-hidden rounded-2xl border ${list.loading ? "opacity-60" : ""}`}
+          className={`bg-card min-w-0 overflow-hidden rounded-xl border ${list.loading ? "opacity-60" : ""}`}
           aria-label="Subscriptions"
         >
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto [contain:paint]">
             <table className="w-full min-w-[760px] text-sm">
               <thead>
-                <tr className="bg-muted/30 text-muted-foreground border-b text-left text-xs">
-                  <th className="px-4 py-2.5 font-medium sm:px-5">Organization</th>
-                  <th className="px-3 py-2.5 font-medium">Plan</th>
-                  <th className="px-3 py-2.5 font-medium">Status</th>
-                  <th className="px-3 py-2.5 font-medium">Enforcement</th>
-                  <th className="px-3 py-2.5 font-medium">Expiry</th>
-                  <th className="px-3 py-2.5 font-medium">Usage</th>
-                  <th className="px-3 py-2.5" aria-label="Open" />
+                <tr className="bg-muted/30 text-muted-foreground border-b text-left text-[11px] tracking-wide uppercase">
+                  <th scope="col" className="px-4 py-2.5 font-medium sm:px-5">
+                    Organization
+                  </th>
+                  <th scope="col" className="px-3 py-2.5 font-medium">
+                    Plan
+                  </th>
+                  <th scope="col" className="px-3 py-2.5 font-medium">
+                    Status
+                  </th>
+                  <th scope="col" className="px-3 py-2.5 font-medium">
+                    Enforcement
+                  </th>
+                  <th scope="col" className="px-3 py-2.5 font-medium">
+                    Expiry
+                  </th>
+                  <th scope="col" className="px-3 py-2.5 font-medium">
+                    Usage
+                  </th>
+                  <th scope="col" className="px-3 py-2.5">
+                    <span className="sr-only">Open</span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y">
@@ -356,7 +422,7 @@ export function SubscriptionsTable() {
                           <span className="min-w-0">
                             <Link
                               href={`/admin/subscriptions/${org.id}`}
-                              className="block truncate font-medium hover:underline"
+                              className="focus-visible:ring-ring/50 block truncate rounded-sm font-medium outline-none hover:underline focus-visible:ring-[3px]"
                               onClick={(e) => e.stopPropagation()}
                             >
                               {org.name}
@@ -372,7 +438,7 @@ export function SubscriptionsTable() {
                           <span className="font-medium">
                             {sub.plan.name}
                             <span className="text-muted-foreground block text-xs">
-                              {sub.billingInterval === "YEAR" ? "Yearly" : "Monthly"}
+                              {billingIntervalLabel(sub.billingInterval)} · v{sub.plan.version}
                             </span>
                           </span>
                         ) : (
@@ -381,32 +447,85 @@ export function SubscriptionsTable() {
                       </td>
                       <td className="px-3 py-3">
                         {sub ? (
-                          <Badge variant={statusBadgeVariant(sub.status)}>{sub.status}</Badge>
+                          <Badge variant={subscriptionStatusBadgeVariant(sub.status)}>
+                            {subscriptionStatusLabel(sub.status)}
+                          </Badge>
                         ) : (
                           <Badge variant="warning">No plan</Badge>
                         )}
                       </td>
                       <td className="px-3 py-3">
-                        {sub ? <Badge variant="muted">{sub.enforcementMode}</Badge> : "—"}
+                        {sub ? (
+                          <Badge variant="muted">{enforcementLabel(sub.enforcementMode)}</Badge>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 whitespace-nowrap tabular-nums">
+                        {sub?.currentPeriodEndLabel ? (
+                          <>
+                            <span className="font-medium">{sub.currentPeriodEndLabel}</span>
+                            {expiryHint(sub.currentPeriodEnd) ? (
+                              <span
+                                className={`block text-xs ${expiryHint(sub.currentPeriodEnd)?.urgent ? "font-medium text-amber-600 dark:text-amber-400" : "text-muted-foreground"}`}
+                              >
+                                {expiryHint(sub.currentPeriodEnd)?.label}
+                              </span>
+                            ) : null}
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
                       </td>
                       <td className="text-muted-foreground px-3 py-3 whitespace-nowrap tabular-nums">
-                        {sub?.currentPeriodEndLabel ?? "—"}
-                      </td>
-                      <td className="text-muted-foreground px-3 py-3 whitespace-nowrap tabular-nums">
-                        {usageLabel(row.usageSummary.seats, row.usageSummary.seatsLimit)} seats ·{" "}
-                        {usageLabel(row.usageSummary.channels, row.usageSummary.channelsLimit)}{" "}
-                        channels
+                        <span
+                          className={
+                            isOver(row.usageSummary.seats, row.usageSummary.seatsLimit)
+                              ? "text-destructive font-medium"
+                              : undefined
+                          }
+                        >
+                          {usageLabel(row.usageSummary.seats, row.usageSummary.seatsLimit)} seats
+                        </span>
+                        <span
+                          className={`block text-xs ${isOver(row.usageSummary.channels, row.usageSummary.channelsLimit) ? "text-destructive font-medium" : ""}`}
+                        >
+                          {usageLabel(row.usageSummary.channels, row.usageSummary.channelsLimit)}{" "}
+                          channels
+                        </span>
                       </td>
                       <td className="px-3 py-3">
-                        <ChevronRight className="text-muted-foreground size-4" />
+                        <ChevronRight className="text-muted-foreground size-4" aria-hidden />
                       </td>
                     </tr>
                   );
                 })}
                 {visible.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="text-muted-foreground px-4 py-10 text-center">
-                      No organizations match this search and filter.
+                    <td colSpan={7} className="px-4 py-10 text-center">
+                      <SearchX className="text-muted-foreground mx-auto size-5" aria-hidden />
+                      <p className="mt-2 text-sm font-medium">No subscriptions found</p>
+                      <p className="text-muted-foreground mt-0.5 text-sm">
+                        {debouncedSearch.trim() || filter !== "ALL"
+                          ? "No organizations match this search and filter."
+                          : "Organizations will appear here once they are created."}
+                      </p>
+                      {debouncedSearch.trim() || filter !== "ALL" ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="mt-3 shadow-none"
+                          onClick={() => {
+                            setSearch("");
+                            setDebouncedSearch("");
+                            setFilter("ALL");
+                            setPage(1);
+                          }}
+                        >
+                          Clear filters
+                        </Button>
+                      ) : null}
                     </td>
                   </tr>
                 ) : null}
@@ -429,14 +548,6 @@ export function SubscriptionsTable() {
     </div>
   );
 }
-
-const STATUS_LABELS: Record<string, string> = {
-  ACTIVE: "Active",
-  PAST_DUE: "Past due",
-  READ_ONLY: "Read-only",
-  SUSPENDED: "Suspended",
-  CANCELLED: "Cancelled",
-};
 
 const STATUS_HELP: Record<string, string> = {
   ACTIVE: "Paid period is running; everything works.",
@@ -486,12 +597,12 @@ function SectionCard({
   children: ReactNode;
 }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{title}</CardTitle>
-        <CardDescription>{description}</CardDescription>
+    <Card className="gap-4 rounded-xl py-5">
+      <CardHeader className="px-5">
+        <CardTitle className="text-sm tracking-tight">{title}</CardTitle>
+        <CardDescription className="text-xs">{description}</CardDescription>
       </CardHeader>
-      <CardContent>{children}</CardContent>
+      <CardContent className="px-5">{children}</CardContent>
     </Card>
   );
 }
@@ -566,6 +677,7 @@ export function SubscriptionDetailManager({
   const org = row.organization;
   const sub = row.subscription;
   const draft = assignDraft(org.id);
+  const selectedPlan = publishedPlans.find((plan) => plan.id === draft.planId) ?? null;
   const overrideDraft = overrideDrafts[org.id] ?? DEFAULT_OVERRIDE_DRAFT;
   const overrideDef = isEntitlementKey(overrideDraft.key)
     ? entitlementDefinition(overrideDraft.key)
@@ -604,9 +716,13 @@ export function SubscriptionDetailManager({
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5">
       {error ? (
-        <p className="border-destructive/40 bg-destructive/5 text-destructive rounded-lg border px-4 py-3 text-sm">
+        <p
+          role="alert"
+          className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-xl border px-4 py-3 text-sm"
+        >
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
           {error}
         </p>
       ) : null}
@@ -615,8 +731,8 @@ export function SubscriptionDetailManager({
         title="Plan"
         description={
           sub
-            ? "Switch the plan directly. Paid duration sets the new expiry date from today; extend the expiry date below when the customer renews."
-            : "Assign a published plan — hard enforcement by default (limits block; unpaid accounts lock after the 7-day grace period). Paid duration sets the expiry date from today."
+            ? "Switch plans directly. Paid duration sets the new expiry date from today."
+            : "Assign a published plan. Limits block by default; unpaid accounts lock after the 7-day grace period."
         }
       >
         <form onSubmit={(e) => assign(e, org.id)} className="flex flex-col gap-4">
@@ -641,6 +757,16 @@ export function SubscriptionDetailManager({
                   </option>
                 ))}
               </select>
+              {selectedPlan ? (
+                <p className="text-muted-foreground mt-1.5 text-xs tabular-nums">
+                  {selectedPlan.prices
+                    .map(
+                      (price) =>
+                        `${price.amount === 0 ? "Free" : formatNpr(price.amount)} / ${price.interval === "YEAR" ? "year" : "month"}`,
+                    )
+                    .join(" · ")}
+                </p>
+              ) : null}
             </div>
             <PlanDurationFields
               idPrefix={`assign-${org.id}`}
@@ -651,8 +777,12 @@ export function SubscriptionDetailManager({
             />
           </div>
           <div>
-            <Button type="submit" disabled={pending === `assign-${org.id}`}>
-              {sub ? "Switch plan" : "Assign plan"}
+            <Button
+              type="submit"
+              className="shadow-none"
+              disabled={pending === `assign-${org.id}` || !draft.planId}
+            >
+              {pending === `assign-${org.id}` ? "Saving…" : sub ? "Switch plan" : "Assign plan"}
             </Button>
           </div>
         </form>
@@ -661,7 +791,7 @@ export function SubscriptionDetailManager({
       {sub ? (
         <SectionCard
           title="Status, enforcement & expiry"
-          description="Lifecycle state and how strictly limits apply. Status normally moves by itself after expiry (past due → read-only → suspended); changing it here is a manual override."
+          description="Lifecycle state and how strictly limits apply. Status normally moves by itself after expiry; changing it here is a manual override."
         >
           <div className="grid items-end gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto]">
             <div>
@@ -681,7 +811,7 @@ export function SubscriptionDetailManager({
               >
                 {STATUSES.map((status) => (
                   <option key={status} value={status}>
-                    {STATUS_LABELS[status] ?? status}
+                    {subscriptionStatusLabel(status)}
                   </option>
                 ))}
               </select>
@@ -710,7 +840,7 @@ export function SubscriptionDetailManager({
               <Label htmlFor={`expiry-${org.id}`}>Expiry date</Label>
               <Input
                 id={`expiry-${org.id}`}
-                className="mt-1.5"
+                className="mt-1.5 shadow-none tabular-nums"
                 type="date"
                 value={
                   expiryDrafts[org.id] ??
@@ -727,6 +857,7 @@ export function SubscriptionDetailManager({
             <Button
               type="button"
               variant="outline"
+              className="shadow-none"
               disabled={pending === `expiry-${org.id}` || !expiryDrafts[org.id]}
               onClick={() => {
                 const date = expiryDrafts[org.id];
@@ -746,17 +877,16 @@ export function SubscriptionDetailManager({
               Save expiry
             </Button>
           </div>
-          <ul className="text-muted-foreground mt-4 flex flex-col gap-1 text-xs">
+          <ul className="text-muted-foreground bg-muted/40 mt-4 flex flex-col gap-1.5 rounded-lg px-3.5 py-3 text-xs">
             <li>
               <span className="text-foreground font-medium">
-                {STATUS_LABELS[sub.status] ?? sub.status}:
+                {subscriptionStatusLabel(sub.status)}:
               </span>{" "}
               {STATUS_HELP[sub.status] ?? ""}
             </li>
             <li>
               <span className="text-foreground font-medium">
-                {sub.enforcementMode.charAt(0) + sub.enforcementMode.slice(1).toLowerCase()}{" "}
-                enforcement:
+                {enforcementLabel(sub.enforcementMode)} enforcement:
               </span>{" "}
               {ENFORCEMENT_HELP[sub.enforcementMode] ?? ""}
             </li>
@@ -770,11 +900,13 @@ export function SubscriptionDetailManager({
       ) : null}
 
       <SectionCard
-        title="Entitlement overrides"
+        title="Plan overrides"
         description="One-off exceptions for this customer only — replaces the plan value (special deals, compensation, grandfathering). Everyone else on the plan is unaffected."
       >
         {row.overrides.length === 0 ? (
-          <p className="text-muted-foreground text-sm">No overrides — plan values apply as-is.</p>
+          <p className="text-muted-foreground rounded-lg border border-dashed px-4 py-3 text-sm">
+            No overrides — plan values apply as-is.
+          </p>
         ) : (
           <ul className="divide-y">
             {row.overrides.map((override) => (
@@ -791,12 +923,13 @@ export function SubscriptionDetailManager({
                 <span className="text-muted-foreground text-xs">
                   {override.reason}
                   {override.expiresAtLabel ? ` · expires ${override.expiresAtLabel}` : ""}
-                  {override.workspaceId ? " · workspace-scoped" : ""}
+                  {override.workspaceId ? " · one workspace only" : ""}
                 </span>
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="ml-auto"
+                  className="text-destructive hover:text-destructive ml-auto"
+                  aria-label={`Remove override for ${isEntitlementKey(override.key) ? ENTITLEMENT_REGISTRY[override.key].label : "this limit"}`}
                   disabled={pending === `override-del-${override.id}`}
                   onClick={() =>
                     run(`override-del-${override.id}`, () =>
@@ -858,6 +991,7 @@ export function SubscriptionDetailManager({
               <div className="mt-1.5 flex items-center gap-2">
                 <Input
                   id={`override-value-${org.id}`}
+                  className="shadow-none tabular-nums"
                   type="number"
                   min={0}
                   step={1}
@@ -876,7 +1010,7 @@ export function SubscriptionDetailManager({
                 <label className="flex shrink-0 items-center gap-1.5 text-sm whitespace-nowrap">
                   <input
                     type="checkbox"
-                    className="accent-indigo-600"
+                    className="accent-primary size-4"
                     checked={overrideDraft.unlimited}
                     onChange={(e) => setOverrideDraft({ unlimited: e.target.checked })}
                   />
@@ -890,7 +1024,7 @@ export function SubscriptionDetailManager({
             <Label htmlFor={`override-reason-${org.id}`}>Reason</Label>
             <Input
               id={`override-reason-${org.id}`}
-              className="mt-1.5"
+              className="mt-1.5 shadow-none"
               placeholder="Why is this granted?"
               value={overrideDraft.reason}
               onChange={(e) => setOverrideDraft({ reason: e.target.value })}
@@ -903,21 +1037,26 @@ export function SubscriptionDetailManager({
             <Label htmlFor={`override-expires-${org.id}`}>Expires (optional)</Label>
             <Input
               id={`override-expires-${org.id}`}
-              className="mt-1.5"
+              className="mt-1.5 shadow-none tabular-nums"
               type="date"
               value={overrideDraft.expiresAt}
               onChange={(e) => setOverrideDraft({ expiresAt: e.target.value })}
             />
           </div>
 
-          <Button type="submit" variant="outline" disabled={pending === `override-${org.id}`}>
-            Grant override
+          <Button
+            type="submit"
+            variant="outline"
+            className="shadow-none"
+            disabled={pending === `override-${org.id}`}
+          >
+            {pending === `override-${org.id}` ? "Granting…" : "Grant override"}
           </Button>
 
           {overrideDef ? (
             <p className="text-muted-foreground text-xs sm:col-span-2 lg:col-span-5">
-              {overrideDef.description}{" "}
-              <span className="ml-1 font-mono text-[11px]">({overrideDraft.key})</span>
+              {overrideDef.description}
+              {overrideDef.unit === "bytes" ? " Enter the value in MB." : ""}
             </p>
           ) : null}
         </form>

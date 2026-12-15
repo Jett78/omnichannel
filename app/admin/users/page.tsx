@@ -16,8 +16,8 @@ export default async function AdminUsersPage() {
   const admin = await requirePlatformAdminPage();
 
   return (
-    <div className="flex flex-col gap-6">
-      <PageHeader
+    <div className="flex min-w-0 flex-col gap-5 sm:gap-6">
+      <PageHeader variant="admin"
         title="Users"
         description="Self-serve sign-up is closed — accounts are created here (set-password email) or by workspace invitation."
       />

@@ -32,7 +32,8 @@ const PRESETS: { value: string; label: string }[] = [
   { value: "custom", label: "Custom expiry date" },
 ];
 
-const selectClass = "border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm";
+const selectClass =
+  "border-input bg-background focus-visible:border-ring focus-visible:ring-ring/50 mt-1.5 h-9 w-full rounded-md border px-3 text-sm shadow-none outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50";
 
 /** Calendar-month addition (15 Dec + 4 months = 15 Apr), day clamped. */
 function addMonths(from: Date, months: number): Date {
@@ -96,6 +97,8 @@ export function PlanDurationFields({
   // sets the expiry date. Grace = 7 extra days after expiry
   // (past due) before the account goes read-only.
   const preview = expiryPreview(value);
+  const customInvalid =
+    value.mode === "custom" && value.customDate !== "" && planDurationPayload(value) === null;
   const [tomorrow] = useState(() =>
     new Date(Date.now() + 24 * 60 * 60 * 1000).toLocaleDateString("en-CA", {
       timeZone: "Asia/Kathmandu",
@@ -108,6 +111,7 @@ export function PlanDurationFields({
         <select
           id={`${idPrefix}-duration`}
           className={selectClass}
+          aria-describedby={`${idPrefix}-duration-help`}
           value={value.mode}
           disabled={disabled}
           onChange={(e) => onChange({ ...value, mode: e.target.value })}
@@ -124,7 +128,9 @@ export function PlanDurationFields({
           <Label htmlFor={`${idPrefix}-expiry`}>Expiry date</Label>
           <Input
             id={`${idPrefix}-expiry`}
-            className="mt-1.5"
+            className="mt-1.5 shadow-none tabular-nums"
+            aria-describedby={`${idPrefix}-duration-help`}
+            aria-invalid={customInvalid || undefined}
             type="date"
             min={tomorrow}
             value={value.customDate}
@@ -134,10 +140,18 @@ export function PlanDurationFields({
           />
         </div>
       ) : null}
-      <p className="text-muted-foreground w-full text-xs">
-        {preview
-          ? `Paid duration sets the expiry date: plan expires ${preview} (Asia/Kathmandu). After expiry there is a 7-day grace period (past due, still fully usable), then read-only, then suspended until renewed.`
-          : "Paid duration sets the expiry date — pick a future date. After expiry there is a 7-day grace period before read-only."}
+      <p
+        id={`${idPrefix}-duration-help`}
+        className={
+          customInvalid ? "text-destructive w-full text-xs" : "text-muted-foreground w-full text-xs"
+        }
+        role={customInvalid ? "alert" : undefined}
+      >
+        {customInvalid
+          ? "Pick a future expiry date."
+          : preview
+            ? `Expires ${preview} (Asia/Kathmandu), then a 7-day grace period before read-only.`
+            : "Sets the expiry date. After expiry there is a 7-day grace period before read-only."}
       </p>
     </div>
   );

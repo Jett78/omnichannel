@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 
-import { clampPageSize, resolvePage } from "@/lib/admin-list";
+import {
+  capAdminSearch,
+  clampPageSize,
+  escapeLikeTerm,
+  resolvePage,
+} from "@/lib/admin-list";
 import { apiError } from "@/lib/api";
 import { requirePlatformAdminApi } from "@/lib/platform-admin";
 import { prisma } from "@/lib/prisma";
@@ -17,9 +22,9 @@ interface AuditRow {
   createdAt: Date;
 }
 
-/** Escape LIKE wildcards so a search term matches literally. */
+/** ILIKE pattern matching the term literally (wildcards escaped). */
 function likePattern(term: string): string {
-  return `%${term.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+  return `%${escapeLikeTerm(term)}%`;
 }
 
 /**
@@ -46,8 +51,8 @@ export async function GET(request: Request) {
   try {
     await requirePlatformAdminApi(request);
     const params = new URL(request.url).searchParams;
-    const search = params.get("search")?.trim() || undefined;
-    const action = params.get("action")?.trim() || undefined;
+    const search = capAdminSearch(params.get("search"));
+    const action = capAdminSearch(params.get("action"));
     const from = dayBoundary(params.get("from"), false);
     const to = dayBoundary(params.get("to"), true);
     const pageSize = clampPageSize(Number(params.get("pageSize") ?? 25));
@@ -78,9 +83,12 @@ export async function GET(request: Request) {
       prisma.$queryRaw<Array<{ count: bigint }>>`
         SELECT COUNT(*)::bigint AS count FROM "PlatformAuditLog" ${where}
       `,
+      // Distinct recorded actions for the filter select — bounded
+      // by the action vocabulary in code, capped regardless.
       prisma.platformAuditLog.groupBy({
         by: ["action"],
         orderBy: { action: "asc" },
+        take: 100,
       }),
     ]);
     const total = Number(countRows[0]?.count ?? 0);

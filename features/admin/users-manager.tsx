@@ -2,6 +2,8 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertCircle,
+  CheckCircle2,
   Eye,
   EyeOff,
   MailPlus,
@@ -10,6 +12,7 @@ import {
   ShieldOff,
   Trash2,
   UserPlus,
+  Users,
   X,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
@@ -80,10 +83,10 @@ const ROLE_LABEL: Record<WorkspaceRole, string> = {
   VIEWER: "Viewer",
 };
 
-const ROLE_BADGE_VARIANT: Record<WorkspaceRole, "info" | "secondary" | "muted" | "outline"> = {
+const ROLE_BADGE_VARIANT: Record<WorkspaceRole, "info" | "warning" | "secondary" | "outline"> = {
   OWNER: "info",
-  ADMIN: "secondary",
-  AGENT: "muted",
+  ADMIN: "warning",
+  AGENT: "secondary",
   VIEWER: "outline",
 };
 
@@ -118,18 +121,45 @@ function RoleBadges({ roles }: { roles: WorkspaceRole[] }) {
   );
 }
 
-function UserCell({ user }: { user: AdminUserRow }) {
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  return parts
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
+}
+
+function UserCell({
+  user,
+  isCurrentAdmin = false,
+}: {
+  user: AdminUserRow;
+  isCurrentAdmin?: boolean;
+}) {
   return (
-    <div className="min-w-0">
-      <p className="flex flex-wrap items-center gap-2 font-medium">
-        <span className="truncate">{user.name}</span>
-        {!user.hasPassword ? <Badge variant="secondary">No password yet</Badge> : null}
-        {!user.emailVerified ? <Badge variant="outline">Unverified</Badge> : null}
-      </p>
-      <p className="text-muted-foreground truncate text-xs">{user.email}</p>
+    <div className="flex min-w-0 items-center gap-3">
+      <span
+        aria-hidden="true"
+        className="flex size-9 shrink-0 items-center justify-center rounded-full bg-indigo-50 text-xs font-semibold text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300"
+      >
+        {initials(user.name)}
+      </span>
+      <div className="min-w-0">
+        <p className="flex flex-wrap items-center gap-2 font-medium">
+          <span className="truncate">{user.name}</span>
+          {isCurrentAdmin ? <Badge variant="info">You</Badge> : null}
+          {!user.hasPassword ? <Badge variant="warning">No password yet</Badge> : null}
+          {!user.emailVerified ? <Badge variant="outline">Unverified</Badge> : null}
+        </p>
+        <p className="text-muted-foreground truncate text-xs">{user.email}</p>
+      </div>
     </div>
   );
 }
+
+const TABLE_HEAD_CLASS =
+  "bg-muted/30 text-muted-foreground border-b text-left text-[11px] font-semibold tracking-wider uppercase";
 
 /**
  * Users (Phase B): create a customer account (set-password email is
@@ -345,78 +375,119 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <section className="bg-card rounded-2xl border p-4 sm:p-5" aria-label="Create user">
-        <h3 className="text-sm font-semibold">New user</h3>
-        <p className="text-muted-foreground mt-0.5 text-xs">
+    <div className="flex min-w-0 flex-col gap-5 sm:gap-6">
+      <section className="bg-card min-w-0 rounded-xl border p-5 sm:p-6" aria-label="Create user">
+        <h3 className="text-base font-semibold tracking-tight">New user</h3>
+        <p className="text-muted-foreground mt-1 max-w-2xl text-sm leading-relaxed">
           Creates the account and emails them a link to set their own password (valid 7 days).
         </p>
-        <form onSubmit={(e) => void createUser(e)} className="mt-4 flex flex-wrap gap-3">
-          <div className="min-w-48 flex-1">
-            <Label htmlFor="user-name" className="sr-only">
-              Full name
-            </Label>
+        <form
+          onSubmit={(e) => void createUser(e)}
+          className="mt-5 flex flex-wrap items-start gap-x-4 gap-y-4"
+        >
+          <div className="min-w-0 flex-1 basis-48">
+            <Label htmlFor="user-name">Full name</Label>
             <Input
               id="user-name"
+              className="mt-1.5"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Full name"
+              autoComplete="name"
               required
               minLength={2}
               maxLength={100}
             />
           </div>
-          <div className="min-w-56 flex-1">
-            <Label htmlFor="user-email" className="sr-only">
-              Email
-            </Label>
+          <div className="min-w-0 flex-1 basis-56">
+            <Label htmlFor="user-email">Email</Label>
             <Input
               id="user-email"
+              className="mt-1.5"
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="customer@company.com"
+              autoComplete="email"
+              aria-describedby="user-email-help"
               required
             />
+            <p id="user-email-help" className="text-muted-foreground mt-1.5 text-xs">
+              The set-password link goes to this address.
+            </p>
           </div>
-          <Button type="submit" disabled={createPending}>
+          <Button type="submit" disabled={createPending} className="w-full sm:mt-5 sm:w-auto">
             <UserPlus className="size-4" />
             {createPending ? "Creating…" : "Create user"}
           </Button>
         </form>
         {createError ? (
-          <p className="text-destructive mt-3 text-sm" role="alert">
+          <p
+            className="border-destructive/40 bg-destructive/5 text-destructive mt-4 flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm"
+            role="alert"
+          >
+            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             {createError}
           </p>
         ) : null}
-        {createNotice ? <p className="mt-3 text-sm text-emerald-600">{createNotice}</p> : null}
+        {createNotice ? (
+          <p
+            className="mt-4 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+            role="status"
+          >
+            <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            {createNotice}
+          </p>
+        ) : null}
       </section>
 
       {rowError ? (
-        <p className="text-destructive text-sm" role="alert">
+        <p
+          className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm"
+          role="alert"
+        >
+          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           {rowError}
         </p>
       ) : null}
-      {rowNotice ? <p className="text-sm text-emerald-600">{rowNotice}</p> : null}
+      {rowNotice ? (
+        <p
+          className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+          role="status"
+        >
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          {rowNotice}
+        </p>
+      ) : null}
 
-      <section className="bg-card rounded-2xl border" aria-label="Platform admins">
-        <div className="border-b px-4 py-3 sm:px-5">
-          <h3 className="flex items-center gap-2 text-sm font-semibold">
-            <ShieldCheck className="size-4 text-indigo-600 dark:text-indigo-300" />
+      <section className="bg-card min-w-0 rounded-xl border" aria-label="Platform admins">
+        <div className="border-b px-5 py-4 sm:px-6">
+          <h3 className="flex flex-wrap items-center gap-2 text-base font-semibold tracking-tight">
+            <ShieldCheck
+              className="size-4 text-indigo-600 dark:text-indigo-300"
+              aria-hidden="true"
+            />
             Platform admins
-            {platformAdminsQuery.isPending || platformAdminsQuery.isError
-              ? ""
-              : ` (${platformAdmins.length})`}
+            {platformAdminsQuery.isPending || platformAdminsQuery.isError ? null : (
+              <Badge variant="muted" className="tabular-nums">
+                {platformAdmins.length}
+              </Badge>
+            )}
           </h3>
-          <p className="text-muted-foreground mt-0.5 text-xs">
-            Full access to every customer and subscription in this console.
+          <p className="text-muted-foreground mt-1 text-sm">
+            Full access to every customer and subscription in this console. Grant it only to people
+            you fully trust.
           </p>
         </div>
         {platformAdminsQuery.isPending ? (
           <AdminTableSkeleton />
         ) : platformAdminsQuery.isError ? (
-          <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
-            <p className="text-destructive text-sm" role="alert">
+          <div className="flex flex-col items-center gap-2 px-5 py-12 text-center">
+            <span className="bg-destructive/10 text-destructive flex size-10 items-center justify-center rounded-xl">
+              <AlertCircle className="size-5" aria-hidden="true" />
+            </span>
+            <p className="text-sm font-medium">Could not load platform admins</p>
+            <p className="text-muted-foreground max-w-sm text-sm" role="alert">
               {platformAdminsQuery.error instanceof Error
                 ? platformAdminsQuery.error.message
                 : "Could not load platform admins."}
@@ -431,42 +502,57 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
             </Button>
           </div>
         ) : platformAdmins.length === 0 ? (
-          <p className="text-muted-foreground px-4 py-10 text-center text-sm">
-            No platform admins.
-          </p>
+          <div className="flex flex-col items-center gap-2 px-5 py-12 text-center">
+            <span className="bg-muted text-muted-foreground flex size-10 items-center justify-center rounded-xl">
+              <ShieldCheck className="size-5" aria-hidden="true" />
+            </span>
+            <p className="text-sm font-medium">No platform admins</p>
+            <p className="text-muted-foreground max-w-sm text-sm">
+              Grant platform admin from the All users list below.
+            </p>
+          </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto [contain:paint]">
             <table className="w-full min-w-[720px] text-sm">
               <thead>
-                <tr className="bg-muted/30 text-muted-foreground border-b text-left text-xs">
-                  <th className="px-4 py-2.5 font-medium sm:px-5">User</th>
-                  <th className="px-3 py-2.5 font-medium">Roles</th>
-                  <th className="px-3 py-2.5 font-medium">Workspaces</th>
-                  <th className="px-3 py-2.5 font-medium">Since</th>
-                  <th className="px-3 py-2.5 font-medium">
+                <tr className={TABLE_HEAD_CLASS}>
+                  <th scope="col" className="px-5 py-2.5 sm:px-6">
+                    User
+                  </th>
+                  <th scope="col" className="px-3 py-2.5">
+                    Roles
+                  </th>
+                  <th scope="col" className="px-3 py-2.5 text-right">
+                    Workspaces
+                  </th>
+                  <th scope="col" className="px-3 py-2.5">
+                    Since
+                  </th>
+                  <th scope="col" className="px-5 py-2.5 text-right sm:px-6">
                     <span className="sr-only">Actions</span>
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y">
                 {platformAdmins.map((user) => (
-                  <tr key={user.id} className="hover:bg-muted/30">
-                    <td className="px-4 py-3 sm:px-5">
-                      <UserCell user={user} />
+                  <tr key={user.id} className="hover:bg-muted/30 transition-colors">
+                    <td className="px-5 py-3 sm:px-6">
+                      <UserCell user={user} isCurrentAdmin={user.id === currentAdminId} />
                     </td>
                     <td className="px-3 py-3">
                       <RoleBadges roles={user.roles} />
                     </td>
-                    <td className="px-3 py-3 tabular-nums">{user.workspaceCount}</td>
-                    <td className="text-muted-foreground px-3 py-3 whitespace-nowrap">
+                    <td className="px-3 py-3 text-right tabular-nums">{user.workspaceCount}</td>
+                    <td className="text-muted-foreground px-3 py-3 whitespace-nowrap tabular-nums">
                       {user.createdLabel}
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="px-5 py-3 sm:px-6">
                       <div className="flex justify-end gap-2">
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
+                          aria-label={`Revoke platform admin from ${user.name}`}
                           disabled={user.id === currentAdminId}
                           title={
                             user.id === currentAdminId
@@ -488,13 +574,18 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
         )}
       </section>
 
-      <section className="bg-card rounded-2xl border" aria-label="All users">
-        <div className="flex flex-col gap-3 border-b px-4 py-3 sm:px-5">
-          <h3 className="text-sm font-semibold">
-            All users{initialLoading || loadError ? "" : ` (${totalAllDisplay})`}
+      <section className="bg-card min-w-0 rounded-xl border" aria-label="All users">
+        <div className="flex flex-col gap-3 border-b px-5 py-4 sm:px-6">
+          <h3 className="flex flex-wrap items-center gap-2 text-base font-semibold tracking-tight">
+            All users
+            {initialLoading || loadError ? null : (
+              <Badge variant="muted" className="tabular-nums">
+                {totalAllDisplay}
+              </Badge>
+            )}
           </h3>
           <div className="flex flex-wrap items-center gap-3">
-            <div className="relative min-w-56 flex-1 sm:max-w-xs">
+            <div className="relative min-w-0 flex-1 basis-56 sm:max-w-xs">
               <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
               <Label htmlFor="users-search" className="sr-only">
                 Search users
@@ -523,14 +614,15 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
               <button
                 key={value}
                 type="button"
+                aria-pressed={roleFilter === value}
                 onClick={() => {
                   setRoleFilter(value);
                   setPage(1);
                 }}
                 className={
                   roleFilter === value
-                    ? "bg-indigo-600 rounded-full px-3 py-1 text-xs font-medium text-white"
-                    : "bg-card text-muted-foreground hover:text-foreground rounded-full border px-3 py-1 text-xs font-medium"
+                    ? "bg-primary text-primary-foreground focus-visible:ring-ring/50 inline-flex h-8 items-center rounded-full px-3 text-xs font-medium outline-none focus-visible:ring-[3px]"
+                    : "bg-card text-muted-foreground hover:text-foreground hover:border-primary/40 focus-visible:ring-ring/50 inline-flex h-8 items-center rounded-full border px-3 text-xs font-medium outline-none transition-colors focus-visible:ring-[3px]"
                 }
               >
                 {label}
@@ -545,54 +637,100 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
         </div>
 
         {loadError ? (
-          <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
-            <p className="text-destructive text-sm" role="alert">
+          <div className="flex flex-col items-center gap-2 px-5 py-12 text-center">
+            <span className="bg-destructive/10 text-destructive flex size-10 items-center justify-center rounded-xl">
+              <AlertCircle className="size-5" aria-hidden="true" />
+            </span>
+            <p className="text-sm font-medium">Could not load users</p>
+            <p className="text-muted-foreground max-w-sm text-sm" role="alert">
               {loadError}
             </p>
-            <Button type="button" variant="outline" size="sm" onClick={() => void retry()}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-1"
+              onClick={() => void retry()}
+            >
               Retry
             </Button>
           </div>
         ) : initialLoading ? (
           <AdminTableSkeleton />
         ) : total === 0 && !filtersActive ? (
-          <p className="text-muted-foreground px-4 py-10 text-center text-sm">No users yet.</p>
+          <div className="flex flex-col items-center gap-2 px-5 py-12 text-center">
+            <span className="bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-300 flex size-10 items-center justify-center rounded-xl">
+              <Users className="size-5" aria-hidden="true" />
+            </span>
+            <p className="text-sm font-medium">No users yet</p>
+            <p className="text-muted-foreground max-w-sm text-sm">
+              Create the first account above — they get an email to set their own password.
+            </p>
+          </div>
         ) : items.length === 0 && !loading ? (
-          <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
-            <p className="text-muted-foreground text-sm">No users match this search and filters.</p>
-            <Button type="button" variant="outline" size="sm" onClick={clearFilters}>
+          <div className="flex flex-col items-center gap-2 px-5 py-12 text-center">
+            <span className="bg-muted text-muted-foreground flex size-10 items-center justify-center rounded-xl">
+              <Search className="size-5" aria-hidden="true" />
+            </span>
+            <p className="text-sm font-medium">No matches</p>
+            <p className="text-muted-foreground max-w-sm text-sm">
+              No users match this search and filters.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-1"
+              onClick={clearFilters}
+            >
+              <X className="size-4" />
               Clear filters
             </Button>
           </div>
         ) : (
           <>
-            <div className={loading ? "overflow-x-auto opacity-60" : "overflow-x-auto"}>
+            <div
+              aria-busy={loading || undefined}
+              className={
+                loading
+                  ? "overflow-x-auto [contain:paint] opacity-60 transition-opacity"
+                  : "overflow-x-auto [contain:paint] transition-opacity"
+              }
+            >
               <table className="w-full min-w-[760px] text-sm">
                 <thead>
-                  <tr className="bg-muted/30 text-muted-foreground border-b text-left text-xs">
-                    <th className="px-4 py-2.5 font-medium sm:px-5">User</th>
-                    <th className="px-3 py-2.5 font-medium">Roles</th>
-                    <th className="px-3 py-2.5 font-medium">Workspaces</th>
-                    <th className="px-3 py-2.5 font-medium">Since</th>
-                    <th className="px-3 py-2.5 font-medium">
+                  <tr className={TABLE_HEAD_CLASS}>
+                    <th scope="col" className="px-5 py-2.5 sm:px-6">
+                      User
+                    </th>
+                    <th scope="col" className="px-3 py-2.5">
+                      Roles
+                    </th>
+                    <th scope="col" className="px-3 py-2.5 text-right">
+                      Workspaces
+                    </th>
+                    <th scope="col" className="px-3 py-2.5">
+                      Since
+                    </th>
+                    <th scope="col" className="px-5 py-2.5 text-right sm:px-6">
                       <span className="sr-only">Actions</span>
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
                   {items.map((user) => (
-                    <tr key={user.id} className="hover:bg-muted/30">
-                      <td className="px-4 py-3 sm:px-5">
+                    <tr key={user.id} className="hover:bg-muted/30 transition-colors">
+                      <td className="px-5 py-3 sm:px-6">
                         <UserCell user={user} />
                       </td>
                       <td className="px-3 py-3">
                         <RoleBadges roles={user.roles} />
                       </td>
-                      <td className="px-3 py-3 tabular-nums">{user.workspaceCount}</td>
-                      <td className="text-muted-foreground px-3 py-3 whitespace-nowrap">
+                      <td className="px-3 py-3 text-right tabular-nums">{user.workspaceCount}</td>
+                      <td className="text-muted-foreground px-3 py-3 whitespace-nowrap tabular-nums">
                         {user.createdLabel}
                       </td>
-                      <td className="px-3 py-3">
+                      <td className="px-5 py-3 sm:px-6">
                         <div className="flex flex-wrap justify-end gap-2">
                           {!user.hasPassword ? (
                             <Button
@@ -600,16 +738,18 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
                               variant="outline"
                               size="sm"
                               disabled={rowPending === user.id}
+                              aria-label={`Resend set-password email to ${user.name}`}
                               onClick={() => void resendSetPassword(user)}
                             >
                               <MailPlus className="size-4" />
-                              Resend set-password
+                              {rowPending === user.id ? "Resending…" : "Resend set-password"}
                             </Button>
                           ) : null}
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
+                            aria-label={`Make ${user.name} a platform admin`}
                             onClick={() => openAdminDialog(user, "grant")}
                           >
                             <ShieldCheck className="size-4" />
@@ -617,9 +757,10 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
                           </Button>
                           <Button
                             type="button"
-                            variant="outline"
+                            variant="ghost"
                             size="sm"
-                            className="text-destructive hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-500/10 dark:hover:text-red-300"
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            aria-label={`Delete ${user.name}`}
                             onClick={() => openDeleteDialog(user)}
                           >
                             <Trash2 className="size-4" />
@@ -632,7 +773,7 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
                 </tbody>
               </table>
             </div>
-            <div className="border-t px-4 py-3 sm:px-5">
+            <div className="border-t px-5 py-3.5 sm:px-6">
               <PaginationBar
                 page={page}
                 pageCount={totalPages}
@@ -687,6 +828,12 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
                 </>
               )}
             </AlertDialogDescription>
+            {adminTarget?.action === "grant" ? (
+              <p className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+                <ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                This is the highest access level on the platform — there is no read-only admin role.
+              </p>
+            ) : null}
           </AlertDialogHeader>
           <form
             onSubmit={(e) => {
@@ -705,20 +852,34 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
                   onChange={(e) => setAdminPassword(e.target.value)}
                   placeholder="Enter your account password to confirm"
                   autoComplete="current-password"
+                  aria-describedby={
+                    adminError
+                      ? "platform-admin-password-help platform-admin-error"
+                      : "platform-admin-password-help"
+                  }
+                  aria-invalid={adminError ? true : undefined}
                   className="pr-10"
                 />
                 <button
                   type="button"
                   aria-label={showAdminPassword ? "Hide password" : "Show password"}
-                  className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2.5 -translate-y-1/2"
+                  className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 absolute top-1/2 right-2.5 -translate-y-1/2 rounded-sm outline-none focus-visible:ring-[3px]"
                   onClick={() => setShowAdminPassword((prev) => !prev)}
                 >
                   {showAdminPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
                 </button>
               </div>
+              <p id="platform-admin-password-help" className="text-muted-foreground mt-1.5 text-xs">
+                Confirm with your own account password — nothing changes until it checks out.
+              </p>
             </div>
             {adminError ? (
-              <p className="text-destructive text-sm" role="alert">
+              <p
+                id="platform-admin-error"
+                className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm"
+                role="alert"
+              >
+                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 {adminError}
               </p>
             ) : null}
@@ -786,20 +947,34 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
                   onChange={(e) => setDeletePassword(e.target.value)}
                   placeholder="Enter your account password to confirm"
                   autoComplete="current-password"
+                  aria-describedby={
+                    deleteError
+                      ? "delete-user-password-help delete-user-error"
+                      : "delete-user-password-help"
+                  }
+                  aria-invalid={deleteError ? true : undefined}
                   className="pr-10"
                 />
                 <button
                   type="button"
                   aria-label={showDeletePassword ? "Hide password" : "Show password"}
-                  className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2.5 -translate-y-1/2"
+                  className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 absolute top-1/2 right-2.5 -translate-y-1/2 rounded-sm outline-none focus-visible:ring-[3px]"
                   onClick={() => setShowDeletePassword((prev) => !prev)}
                 >
                   {showDeletePassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
                 </button>
               </div>
+              <p id="delete-user-password-help" className="text-muted-foreground mt-1.5 text-xs">
+                Confirm with your own account password — nothing changes until it checks out.
+              </p>
             </div>
             {deleteError ? (
-              <p className="text-destructive text-sm" role="alert">
+              <p
+                id="delete-user-error"
+                className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm"
+                role="alert"
+              >
+                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 {deleteError}
               </p>
             ) : null}

@@ -16,10 +16,10 @@ export default async function AdminAuditPage() {
   await requirePlatformAdminPage();
 
   return (
-    <div className="flex flex-col gap-6">
-      <PageHeader
+    <div className="flex flex-col gap-5">
+      <PageHeader variant="admin"
         title="Audit log"
-        description="Every platform action — provisioning, grants, and revocations. Search and filter the history."
+        description="Every platform action — provisioning, plan changes, grants, and revocations."
       />
       <AuditManager />
     </div>

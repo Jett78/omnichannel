@@ -15,10 +15,10 @@ export default async function AdminPlansPage() {
   await requirePlatformAdminPage();
 
   return (
-    <div className="flex flex-col gap-6">
-      <PageHeader
+    <div className="flex flex-col gap-5">
+      <PageHeader variant="admin"
         title="Plans"
-        description="Edit plans in place — limit changes apply to subscribers immediately. Delete archives plans with history."
+        description="Prices, limits, and features for each plan. Edits apply to current subscribers immediately."
       />
       <PlansManager />
     </div>
