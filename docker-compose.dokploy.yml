@@ -36,6 +36,13 @@ x-app-env: &app-env
   # changing BETTER_AUTH_SECRET logs every user out.
   BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
   ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+  # Boot-time platform admin (scripts/ensure-platform-admin.ts, web
+  # service only): defaults to jeet.nepaltech@gmail.com / Admin@123
+  # (creation only; existing password never reset unless
+  # SUPERADMIN_RESET_PASSWORD=true). Override via Dokploy env.
+  SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-}
+  SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-}
+  SUPERADMIN_RESET_PASSWORD: ${SUPERADMIN_RESET_PASSWORD:-}
   # Mail (SMTP relay)
   MAIL_FROM: ${MAIL_FROM:-}
   SMTP_HOST: ${SMTP_HOST:-}
@@ -101,7 +108,7 @@ services:
     # when the database is current — and only web runs it, so there is
     # no concurrent-migration race. If a migration fails, web does not
     # start and the healthcheck stays red instead of serving broken auth.
-    command: sh -c "npx prisma migrate deploy && npm run start"
+    command: sh -c "npx prisma migrate deploy && npx tsx scripts/ensure-platform-admin.ts && npm run start"
     environment:
       <<: *app-env
       PORT: "3000"

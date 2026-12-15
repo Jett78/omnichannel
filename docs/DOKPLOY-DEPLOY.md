@@ -91,7 +91,7 @@ five services running, `web` healthcheck green, worker logs showing
 the BullMQ workers started and the boot recovery sweep ran.
 
 Schema migrations run automatically: the `web` service command is
-`npx prisma migrate deploy && npm run start`, so every redeploy
+`npx prisma migrate deploy && npx tsx scripts/ensure-platform-admin.ts && npm run start`, so every redeploy
 (including CI/CD auto-deploys) applies pending migrations before
 serving traffic, and `worker`/`realtime` wait for web to be healthy.
 Never deploy code with a schema change expecting a manual migration
@@ -99,6 +99,15 @@ step afterwards — that gap left the VPS database behind the code on
 2026-12-15 and every sign-in failed with a 500. If a migration
 fails, web does not start and its healthcheck stays red; check the
 web logs for the Prisma error.
+
+Platform admin without terminal access: on boot,
+`scripts/ensure-platform-admin.ts` promotes
+`SUPERADMIN_EMAIL` (default `jeet.nepaltech@gmail.com`) to platform
+admin, creating the account with `SUPERADMIN_PASSWORD` (default
+`Admin@123`) only if it does not exist yet. Existing passwords are
+never reset unless `SUPERADMIN_RESET_PASSWORD=true`. Sign out/in to
+land on `/admin`, and change the default password after first
+sign-in.
 
 ## Database migration (Neon → the postgres container)
 
