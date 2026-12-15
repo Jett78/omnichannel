@@ -96,6 +96,12 @@ export function AuditManager() {
       errorMessage: "Could not load the audit log.",
     });
   const actions = Array.isArray(meta.actions) ? (meta.actions as string[]) : [];
+  const retentionDays =
+    typeof meta.retentionDays === "number" && meta.retentionDays > 0
+      ? meta.retentionDays
+      : 365;
+  const retentionLabel =
+    retentionDays === 365 ? "1 year" : `${retentionDays} days`;
 
   // Debounce search typing into one server request.
   useEffect(() => {
@@ -208,6 +214,10 @@ export function AuditManager() {
           </Button>
         ) : null}
       </div>
+
+      <p className="text-muted-foreground text-xs">
+        Entries older than {retentionLabel} are automatically deleted.
+      </p>
 
       <section className="bg-card rounded-2xl border" aria-label="Platform audit entries">
         {items.length === 0 ? (

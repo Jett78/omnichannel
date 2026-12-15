@@ -19,7 +19,7 @@ export default async function AdminAuditPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Audit log"
-        description="Every platform action — provisioning, grants, and revocations. Search and filter the full history."
+        description="Every platform action — provisioning, grants, and revocations. Search and filter the history."
       />
       <AuditManager />
     </div>

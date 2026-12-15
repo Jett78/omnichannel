@@ -4,6 +4,7 @@ import { clampPageSize, resolvePage } from "@/lib/admin-list";
 import { apiError } from "@/lib/api";
 import { requirePlatformAdminApi } from "@/lib/platform-admin";
 import { prisma } from "@/lib/prisma";
+import { getAuditRetentionDays } from "@/services/audit-retention.service";
 import { Prisma } from "@/generated/prisma/client";
 
 interface AuditRow {
@@ -101,6 +102,7 @@ export async function GET(request: Request) {
       pageSize,
       totalPages,
       actions: actionRows.map((row) => row.action),
+      retentionDays: getAuditRetentionDays(),
     });
   } catch (error) {
     return apiError(error);

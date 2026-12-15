@@ -92,6 +92,11 @@ const envSchema = z.object({
   TIKTOK_CLIENT_SECRET: z.string().optional(),
   TIKTOK_REDIRECT_URI: z.string().optional(),
   TIKTOK_WEBHOOK_SECRET: z.string().optional(),
+  // Platform audit-log retention in days (default 365, minimum 30;
+  // invalid values fall back to the default — see
+  // services/audit-retention.service.ts). Kept a string here so a
+  // typo can never crash env parsing.
+  AUDIT_RETENTION_DAYS: z.string().optional(),
   // S3-compatible media storage (used by the WhatsApp media processor)
   S3_ENDPOINT: z.string().optional(),
   S3_REGION: z.string().optional(),

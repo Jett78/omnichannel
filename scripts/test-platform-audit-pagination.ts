@@ -184,6 +184,11 @@ async function main() {
       empty.json?.total === 0 && empty.json?.items?.length === 0,
     );
     check(
+      "retentionDays reported for the UI note (default 365)",
+      page1.json?.retentionDays === 365,
+      `${page1.json?.retentionDays}`,
+    );
+    check(
       "actions list carries distinct fixture actions",
       Array.isArray(page1.json?.actions) &&
         page1.json.actions.includes("plan.updated") &&
