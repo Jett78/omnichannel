@@ -281,8 +281,8 @@ async function main(): Promise<void> {
   );
 
   async function usageRow() {
-    const res = await request("GET", "/api/admin/usage", superadmin.cookie);
-    return (res.json?.rows ?? []).find((r: any) => r.organization.id === organization.id);
+    const res = await request("GET", "/api/admin/usage?pageSize=100", superadmin.cookie);
+    return (res.json?.items ?? []).find((r: any) => r.organization.id === organization.id);
   }
 
   let row = await usageRow();

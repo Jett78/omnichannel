@@ -222,12 +222,12 @@ async function main(): Promise<void> {
   check("deletedAt stamped", row?.deletedAt !== null);
   check("deletedByEmail is the acting admin", row?.deletedByEmail === SUPERADMIN_EMAIL);
 
-  const list = await request("GET", "/api/admin/organizations", adminCookie);
-  const listed = (list.json?.organizations ?? []) as { id: string }[];
+  const list = await request("GET", "/api/admin/organizations?search=" + encodeURIComponent(organizationId) + "&pageSize=100", adminCookie);
+  const listed = (list.json?.items ?? []) as { id: string }[];
   check("deleted org leaves admin organizations list", !listed.some((o) => o.id === organizationId));
 
-  const subs = await request("GET", "/api/admin/subscriptions", adminCookie);
-  const subRows = (subs.json?.rows ?? []) as { organization: { id: string } }[];
+  const subs = await request("GET", "/api/admin/subscriptions?pageSize=100", adminCookie);
+  const subRows = (subs.json?.items ?? []) as { organization: { id: string } }[];
   check(
     "deleted org leaves subscriptions table",
     !subRows.some((r) => r.organization.id === organizationId),
@@ -303,8 +303,8 @@ async function main(): Promise<void> {
     `status ${memberRestored.status}`,
   );
 
-  const listAfter = await request("GET", "/api/admin/organizations", adminCookie);
-  const listedAfter = (listAfter.json?.organizations ?? []) as { id: string }[];
+  const listAfter = await request("GET", "/api/admin/organizations?pageSize=100", adminCookie);
+  const listedAfter = (listAfter.json?.items ?? []) as { id: string }[];
   check(
     "restored org back in admin list",
     listedAfter.some((o) => o.id === organizationId),

@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { SearchableSelect } from "@/components/ui/searchable-select";
+import { OrganizationPicker } from "@/features/admin/organization-picker";
 import { adminFetch, formatNpr } from "@/features/admin/plan-format";
 
 export interface AdminInvoiceRow {
@@ -78,12 +78,10 @@ export function BillingManager({
   invoices,
   payments,
   requests,
-  organizations,
 }: {
   invoices: AdminInvoiceRow[];
   payments: AdminPaymentRow[];
   requests: AdminBillingRequestRow[];
-  organizations: { id: string; name: string }[];
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
@@ -94,7 +92,7 @@ export function BillingManager({
   >({});
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [createDraft, setCreateDraft] = useState({
-    organizationId: organizations[0]?.id ?? "",
+    organizationId: "",
     taxRatePercent: "0",
     dueInDays: "7",
     notes: "",
@@ -267,17 +265,13 @@ export function BillingManager({
             <div className="flex flex-wrap items-end gap-3">
               <div className="min-w-56 flex-1">
                 <Label htmlFor="invoice-org">Organization</Label>
-                <SearchableSelect
+                <OrganizationPicker
                   id="invoice-org"
                   className="mt-1.5"
                   value={createDraft.organizationId}
                   onChange={(organizationId) =>
                     setCreateDraft({ ...createDraft, organizationId })
                   }
-                  options={organizations.map((org) => ({ value: org.id, label: org.name }))}
-                  placeholder="Choose the organization…"
-                  searchPlaceholder="Search organizations…"
-                  emptyText="No organizations match."
                 />
               </div>
               <div className="w-32">

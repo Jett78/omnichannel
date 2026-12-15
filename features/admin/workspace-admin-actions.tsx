@@ -73,10 +73,20 @@ export function SuspendedBadge() {
  */
 export function WorkspaceAdminActions({
   workspace,
+  onChanged,
 }: {
   workspace: AdminWorkspaceRow;
+  /**
+   * Called after a successful edit/suspend/resume. Server-paginated
+   * lists pass their reload; default is a router refresh.
+   */
+  onChanged?: () => void;
 }) {
   const router = useRouter();
+  const notifyChanged = () => {
+    if (onChanged) onChanged();
+    else router.refresh();
+  };
   const suspended = workspace.suspendedAt !== null;
 
   const [editOpen, setEditOpen] = useState(false);
@@ -125,7 +135,7 @@ export function WorkspaceAdminActions({
       return;
     }
     setEditOpen(false);
-    router.refresh();
+    notifyChanged();
   }
 
   async function suspend() {
@@ -141,7 +151,7 @@ export function WorkspaceAdminActions({
     }
     setSuspendOpen(false);
     setSuspendReason("");
-    router.refresh();
+    notifyChanged();
   }
 
   async function resume() {
@@ -153,7 +163,7 @@ export function WorkspaceAdminActions({
       setResumeError(error);
       return;
     }
-    router.refresh();
+    notifyChanged();
   }
 
   return (

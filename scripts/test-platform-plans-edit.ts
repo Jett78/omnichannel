@@ -135,8 +135,8 @@ async function main() {
   });
   check("edit published plan → 200", edited.status === 200, `got ${edited.status}`);
 
-  const usage = await request("GET", "/api/admin/usage", cookie);
-  const rows: any[] = usage.json?.rows ?? usage.json?.report ?? usage.json ?? [];
+  const usage = await request("GET", "/api/admin/usage?pageSize=100", cookie);
+  const rows: any[] = usage.json?.items ?? [];
   const row = rows.find((r) => r.organization?.id === organization.id);
   check(
     "effective entitlements reflect edit (members.max 5, webhooks on)",
@@ -174,9 +174,9 @@ async function main() {
   });
   check("assign archived plan rejected → 400", reassign.status === 400, `got ${reassign.status}`);
 
-  const usageAfter = await request("GET", "/api/admin/usage", cookie);
+  const usageAfter = await request("GET", "/api/admin/usage?pageSize=100", cookie);
   const rowsAfter: any[] =
-    usageAfter.json?.rows ?? usageAfter.json?.report ?? usageAfter.json ?? [];
+    usageAfter.json?.items ?? [];
   const rowAfter = rowsAfter.find((r) => r.organization?.id === organization.id);
   check(
     "existing subscription still resolves on archived plan",

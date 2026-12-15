@@ -136,8 +136,8 @@ async function main(): Promise<void> {
     membership?.role === "OWNER" && membership?.user.email === ownerEmail,
   );
 
-  const list = await request("GET", "/api/admin/organizations", cookie);
-  const organizations = (list.json?.organizations ?? []) as { id: string }[];
+  const list = await request("GET", "/api/admin/organizations?pageSize=100", cookie);
+  const organizations = (list.json?.items ?? []) as { id: string }[];
   check(
     "new organization lists first (newest on top)",
     organizations[0]?.id === organization?.id,

@@ -291,8 +291,8 @@ async function main(): Promise<void> {
   const afterB = await request("GET", `/api/workspaces/${workspaceBId}/conversations`, memberCookie);
   check("other workspace in org unaffected", afterB.status === 200, `status ${afterB.status}`);
 
-  const adminList = await request("GET", "/api/admin/workspaces", adminCookie);
-  const listed = (adminList.json?.workspaces ?? []) as {
+  const adminList = await request("GET", "/api/admin/workspaces?pageSize=100", adminCookie);
+  const listed = (adminList.json?.items ?? []) as {
     id: string;
     suspendedAt: string | null;
   }[];

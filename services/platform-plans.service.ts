@@ -1,9 +1,12 @@
+import { clampPageSize, resolvePage } from "@/lib/admin-list";
 import {
   ENTITLEMENT_KEYS,
   ENTITLEMENT_REGISTRY,
   getCurrentSubscription,
   getEffectiveEntitlements,
+  getEffectiveEntitlementsForOrganizations,
   getOrganizationUsage,
+  getOrganizationUsageForOrganizations,
   isEntitlementKey,
   normalizeEntitlementValue,
   type EntitlementKey,
@@ -73,6 +76,75 @@ async function planWithCounts(planId: string) {
       entitlements: true,
       _count: { select: { subscriptions: true } },
     },
+  });
+}
+
+
+/**
+ * Subscription + overrides rows for a given set of organizations
+ * (one page, or the single detail organization): two scoped queries
+ * regardless of how many organizations exist in total.
+ */
+async function subscriptionRowsForOrganizations(
+  organizations: { id: string; name: string; slug: string }[],
+) {
+  const organizationIds = organizations.map((o) => o.id);
+  const [subscriptions, overrides] = await Promise.all([
+    prisma.subscription.findMany({
+      where: { organizationId: { in: organizationIds }, status: { not: "CANCELLED" } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      include: {
+        plan: { select: { id: true, code: true, version: true, name: true } },
+        addons: true,
+      },
+    }),
+    prisma.entitlementOverride.findMany({
+      where: { organizationId: { in: organizationIds } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    }),
+  ]);
+  const currentByOrg = new Map<string, (typeof subscriptions)[number]>();
+  for (const subscription of subscriptions) {
+    if (!currentByOrg.has(subscription.organizationId)) {
+      currentByOrg.set(subscription.organizationId, subscription);
+    }
+  }
+  const overridesByOrg = new Map<string, typeof overrides>();
+  for (const override of overrides) {
+    const list = overridesByOrg.get(override.organizationId) ?? [];
+    list.push(override);
+    overridesByOrg.set(override.organizationId, list);
+  }
+  return organizations.map((organization) => {
+    const subscription = currentByOrg.get(organization.id) ?? null;
+    return {
+      organization,
+      subscription: subscription
+        ? {
+            id: subscription.id,
+            plan: subscription.plan,
+            status: subscription.status,
+            billingInterval: subscription.billingInterval,
+            enforcementMode: subscription.enforcementMode,
+            currentPeriodStart: subscription.currentPeriodStart,
+            currentPeriodEnd: subscription.currentPeriodEnd,
+            trialEndsAt: subscription.trialEndsAt,
+            cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+            pendingPlanId: subscription.pendingPlanId,
+            pendingInterval: subscription.pendingInterval,
+            addons: subscription.addons.map((a) => ({ key: a.key, quantity: a.quantity })),
+          }
+        : null,
+      overrides: (overridesByOrg.get(organization.id) ?? []).map((o) => ({
+        id: o.id,
+        workspaceId: o.workspaceId,
+        key: o.key,
+        value: o.value,
+        reason: o.reason,
+        startsAt: o.startsAt,
+        expiresAt: o.expiresAt,
+      })),
+    };
   });
 }
 
@@ -386,59 +458,54 @@ export const platformPlansService = {
     return { id: planId, deleted: true, archived: false, historyCount: 0 };
   },
 
-  async listSubscriptions() {
-    const [organizations, subscriptions] = await Promise.all([
-      prisma.organization.findMany({
-        where: { deletedAt: null },
-        orderBy: { createdAt: "asc" },
-        select: { id: true, name: true, slug: true },
-      }),
-      prisma.subscription.findMany({
-        where: { status: { not: "CANCELLED" } },
-        orderBy: { createdAt: "desc" },
-        include: {
-          plan: { select: { id: true, code: true, version: true, name: true } },
-          addons: true,
-        },
-      }),
-    ]);
-    const currentByOrg = new Map(subscriptions.map((s) => [s.organizationId, s]));
-    const overrides = await prisma.entitlementOverride.findMany({
-      orderBy: { createdAt: "desc" },
+  /**
+   * One page of organizations with their current subscription +
+   * overrides (20/page), server-side search (organization name/slug)
+   * and status filter. Subscriptions/overrides are loaded scoped to
+   * the page's organizations only.
+   */
+  async listSubscriptionsPage(input: {
+    search?: string;
+    status?: string;
+    page?: number;
+    pageSize?: number;
+  }) {
+    const pageSize = clampPageSize(input.pageSize);
+    const search = input.search?.trim();
+    const status = input.status ?? "ALL";
+    const where: Prisma.OrganizationWhereInput = {
+      deletedAt: null,
+      ...(search
+        ? {
+            OR: [
+              { name: { contains: search, mode: "insensitive" as const } },
+              { slug: { contains: search, mode: "insensitive" as const } },
+            ],
+          }
+        : {}),
+      ...(status === "ALL"
+        ? {}
+        : status === "NO_PLAN"
+          ? { subscriptions: { none: { status: { not: "CANCELLED" as const } } } }
+          : {
+              subscriptions: {
+                some: {
+                  status: status as Prisma.EnumSubscriptionStatusFilter["equals"],
+                },
+              },
+            }),
+    };
+    const total = await prisma.organization.count({ where });
+    const { page, totalPages, skip } = resolvePage(total, input.page, pageSize);
+    const organizations = await prisma.organization.findMany({
+      where,
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      skip,
+      take: pageSize,
+      select: { id: true, name: true, slug: true },
     });
-    return organizations.map((organization) => {
-      const subscription = currentByOrg.get(organization.id) ?? null;
-      return {
-        organization,
-        subscription: subscription
-          ? {
-              id: subscription.id,
-              plan: subscription.plan,
-              status: subscription.status,
-              billingInterval: subscription.billingInterval,
-              enforcementMode: subscription.enforcementMode,
-              currentPeriodStart: subscription.currentPeriodStart,
-              currentPeriodEnd: subscription.currentPeriodEnd,
-              trialEndsAt: subscription.trialEndsAt,
-              cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
-              pendingPlanId: subscription.pendingPlanId,
-              pendingInterval: subscription.pendingInterval,
-              addons: subscription.addons.map((a) => ({ key: a.key, quantity: a.quantity })),
-            }
-          : null,
-        overrides: overrides
-          .filter((o) => o.organizationId === organization.id)
-          .map((o) => ({
-            id: o.id,
-            workspaceId: o.workspaceId,
-            key: o.key,
-            value: o.value,
-            reason: o.reason,
-            startsAt: o.startsAt,
-            expiresAt: o.expiresAt,
-          })),
-      };
-    });
+    const items = await subscriptionRowsForOrganizations(organizations);
+    return { items, total, page, pageSize, totalPages };
   },
 
   /**
@@ -682,61 +749,95 @@ export const platformPlansService = {
   },
 
   /**
-   * Shadow report: every organization with its plan, effective
-   * entitlements and current usage. Over-limit is highlighted by the
-   * UI — nothing is blocked in Phase C.
+   * Usage report page: organizations (20/page, search by name/slug)
+   * with plan, effective entitlements and current usage — computed
+   * batched for the page's organizations only.
    */
-  async usageReport() {
+  async usageReportPage(input: { search?: string; page?: number; pageSize?: number }) {
+    const pageSize = clampPageSize(input.pageSize);
+    const search = input.search?.trim();
+    const where: Prisma.OrganizationWhereInput = {
+      deletedAt: null,
+      ...(search
+        ? {
+            OR: [
+              { name: { contains: search, mode: "insensitive" as const } },
+              { slug: { contains: search, mode: "insensitive" as const } },
+            ],
+          }
+        : {}),
+    };
+    const total = await prisma.organization.count({ where });
+    const { page, totalPages, skip } = resolvePage(total, input.page, pageSize);
     const organizations = await prisma.organization.findMany({
-      where: { deletedAt: null },
-      orderBy: { createdAt: "asc" },
+      where,
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      skip,
+      take: pageSize,
       select: { id: true, name: true, slug: true },
     });
-    return Promise.all(
-      organizations.map(async (organization) => {
-        const [effective, usage] = await Promise.all([
-          getEffectiveEntitlements(organization.id),
-          getOrganizationUsage(organization.id),
-        ]);
-        return { organization, effective, usage };
-      }),
-    );
+    const organizationIds = organizations.map((o) => o.id);
+    const [effectiveByOrg, usageByOrg] = await Promise.all([
+      getEffectiveEntitlementsForOrganizations(organizationIds),
+      getOrganizationUsageForOrganizations(organizationIds),
+    ]);
+    return {
+      items: organizations.map((organization) => ({
+        organization,
+        effective: effectiveByOrg.get(organization.id),
+        usage: usageByOrg.get(organization.id),
+      })),
+      total,
+      page,
+      pageSize,
+      totalPages,
+    };
   },
 
   /**
-   * Table summaries for /admin/subscriptions: current subscription
-   * plus seat/channel usage vs effective limits and open-invoice
-   * state, so the list scans without expanding every organization.
+   * Table summaries page for /admin/subscriptions: current
+   * subscription plus seat/channel usage vs effective limits and
+   * open-invoice state. Usage/entitlements/invoice aggregates are
+   * batched and scoped to the page's organizations.
    */
-  async listSubscriptionSummaries() {
-    const rows = await this.listSubscriptions();
-    const openInvoices = await prisma.invoice.groupBy({
-      by: ["organizationId"],
-      where: { status: "OPEN" },
-      _count: { _all: true },
-      _sum: { total: true },
-    });
+  async listSubscriptionSummariesPage(input: {
+    search?: string;
+    status?: string;
+    page?: number;
+    pageSize?: number;
+  }) {
+    const pageResult = await this.listSubscriptionsPage(input);
+    const organizationIds = pageResult.items.map((row) => row.organization.id);
+    const [effectiveByOrg, usageByOrg, openInvoices] = await Promise.all([
+      getEffectiveEntitlementsForOrganizations(organizationIds),
+      getOrganizationUsageForOrganizations(organizationIds),
+      prisma.invoice.groupBy({
+        by: ["organizationId"],
+        where: { status: "OPEN", organizationId: { in: organizationIds } },
+        _count: { _all: true },
+        _sum: { total: true },
+      }),
+    ]);
     const openByOrg = new Map(openInvoices.map((row) => [row.organizationId, row]));
-    return Promise.all(
-      rows.map(async (row) => {
-        const [effective, usage] = await Promise.all([
-          getEffectiveEntitlements(row.organization.id),
-          getOrganizationUsage(row.organization.id),
-        ]);
+    return {
+      ...pageResult,
+      items: pageResult.items.map((row) => {
+        const effective = effectiveByOrg.get(row.organization.id);
+        const usage = usageByOrg.get(row.organization.id);
         const open = openByOrg.get(row.organization.id);
         return {
           ...row,
           usageSummary: {
-            seats: usage.byKey["members.max"] ?? 0,
-            seatsLimit: effective.values["members.max"],
-            channels: usage.byKey["channels.max"] ?? 0,
-            channelsLimit: effective.values["channels.max"],
+            seats: usage?.byKey["members.max"] ?? 0,
+            seatsLimit: effective?.values["members.max"] ?? null,
+            channels: usage?.byKey["channels.max"] ?? 0,
+            channelsLimit: effective?.values["channels.max"] ?? null,
           },
           openInvoiceCount: open?._count._all ?? 0,
           openInvoiceTotal: open?._sum.total ?? 0,
         };
       }),
-    );
+    };
   },
 
   /**
@@ -751,7 +852,10 @@ export const platformPlansService = {
     });
     if (!organization || organization.deletedAt) return null;
     const [rows, effective, usage, history, invoices, payments] = await Promise.all([
-      this.listSubscriptions(),
+      // Direct fetch for THIS organization — never the whole list.
+      subscriptionRowsForOrganizations([
+        { id: organization.id, name: organization.name, slug: organization.slug },
+      ]),
       getEffectiveEntitlements(organizationId),
       getOrganizationUsage(organizationId),
       prisma.subscription.findMany({

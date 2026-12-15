@@ -13,8 +13,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
   AlertDialog,
@@ -25,10 +24,17 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { PaginationBar } from "@/components/pagination-bar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { UserPicker } from "@/features/admin/user-picker";
+import {
+  ADMIN_PAGE_SIZE,
+  SEARCH_DEBOUNCE_MS,
+  useServerList,
+  type ServerListPageData,
+} from "@/features/admin/use-server-list";
 import {
   SuspendedBadge,
   WorkspaceAdminActions,
@@ -38,7 +44,7 @@ export interface AdminOrganizationRow {
   id: string;
   name: string;
   slug: string;
-  createdLabel: string;
+  createdAt: string;
   workspaceCount: number;
   memberCount: number;
   /** True when the acting admin belongs to one of its workspaces. */
@@ -69,7 +75,7 @@ export interface AdminDeletedOrganizationRow {
   workspaceCount: number;
   channelCount: number;
   conversationCount: number;
-  deletedLabel: string;
+  deletedAt: string | null;
   deletedByEmail: string | null;
 }
 
@@ -84,6 +90,16 @@ async function postJson(url: string, body: unknown): Promise<string | null> {
     error?: { message?: string };
   } | null;
   return data?.error?.message ?? "Something went wrong. Please try again.";
+}
+
+function dateLabel(value: string | Date | null): string {
+  return value
+    ? new Date(value).toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      })
+    : "";
 }
 
 interface OnboardResult {
@@ -131,7 +147,7 @@ function DeletedOrganizationsList({
                 </span>
               </span>
               <span className="text-muted-foreground block text-xs">
-                Deleted {organization.deletedLabel}
+                Deleted {dateLabel(organization.deletedAt)}
                 {organization.deletedByEmail ? ` by ${organization.deletedByEmail}` : ""} ·{" "}
                 {organization.workspaceCount} workspace
                 {organization.workspaceCount === 1 ? "" : "s"}
@@ -175,13 +191,12 @@ function DeletedOrganizationsList({
  * order is organization → user (Users page) → workspace.
  */
 export function OrganizationsManager({
-  organizations,
-  deletedOrganizations,
+  initialPage,
+  initialDeleted,
 }: {
-  organizations: AdminOrganizationRow[];
-  deletedOrganizations: AdminDeletedOrganizationRow[];
+  initialPage: ServerListPageData<AdminOrganizationRow>;
+  initialDeleted: ServerListPageData<AdminDeletedOrganizationRow>;
 }) {
-  const router = useRouter();
   const [onboard, setOnboard] = useState({
     organizationName: "",
     ownerName: "",
@@ -208,75 +223,81 @@ export function OrganizationsManager({
   const [showPurgePassword, setShowPurgePassword] = useState(false);
   const [purgeError, setPurgeError] = useState<string | null>(null);
   const [purgePending, setPurgePending] = useState(false);
-  // Search + status/plan filters over the loaded list (admin scale).
+  // Search + status/plan filters run on the SERVER (20/page, like
+  // Users) — thousands of organizations never load at once.
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [planFilter, setPlanFilter] = useState("ALL");
-  const filtersActive = search.trim() !== "" || statusFilter !== "ALL" || planFilter !== "ALL";
+  const filtersActive =
+    debouncedSearch.trim() !== "" || statusFilter !== "ALL" || planFilter !== "ALL";
+  const isDeletedView = statusFilter === "DELETED";
+
+  const list = useServerList<AdminOrganizationRow | AdminDeletedOrganizationRow>({
+    endpoint: "/api/admin/organizations",
+    initial: initialPage,
+    params: {
+      search: debouncedSearch.trim() || undefined,
+      status: statusFilter,
+      plan: planFilter,
+    },
+    errorMessage: "Could not load organizations.",
+  });
+  const { setPage } = list;
+
+  // Debounce search typing into one server request, back to page 1.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [search, setPage]);
 
   function clearFilters() {
     setSearch("");
+    setDebouncedSearch("");
     setStatusFilter("ALL");
     setPlanFilter("ALL");
+    setPage(1);
   }
 
-  const planOptions = useMemo(() => {
-    const names = new Set<string>();
-    let hasNoPlan = false;
-    // Deleted organizations included so the plan filter also works in
-    // the Deleted view.
-    for (const organization of [...organizations, ...deletedOrganizations]) {
-      if (organization.planName) names.add(organization.planName);
-      else hasNoPlan = true;
+  // Bottom "Deleted organizations" section: first page only, with a
+  // jump into the Deleted filter view for the rest.
+  const [deletedPreview, setDeletedPreview] = useState(initialDeleted);
+  const deletedSequence = useRef(0);
+  const refreshDeletedPreview = useCallback(async () => {
+    const sequence = ++deletedSequence.current;
+    try {
+      const res = await fetch(
+        `/api/admin/organizations?status=DELETED&page=1&pageSize=${ADMIN_PAGE_SIZE}`,
+      );
+      if (sequence !== deletedSequence.current || !res.ok) return;
+      const data = (await res.json()) as ServerListPageData<AdminDeletedOrganizationRow>;
+      if (sequence === deletedSequence.current && data.items) setDeletedPreview(data);
+    } catch {
+      // Preview refresh is best-effort; the Deleted view is authoritative.
     }
-    return { names: [...names].sort(), hasNoPlan };
-  }, [organizations, deletedOrganizations]);
+  }, []);
 
-  const isDeletedView = statusFilter === "DELETED";
+  const refreshAll = useCallback(() => {
+    list.reload();
+    void refreshDeletedPreview();
+    // list.reload is stable via useCallback in the hook.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshDeletedPreview]);
 
-  const visibleDeletedOrganizations = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return deletedOrganizations.filter((organization) => {
-      if (planFilter === "NO_PLAN" && organization.planName !== null) return false;
-      if (planFilter !== "ALL" && planFilter !== "NO_PLAN" && organization.planName !== planFilter) {
-        return false;
-      }
-      if (!needle) return true;
-      return (
-        organization.name.toLowerCase().includes(needle) ||
-        organization.slug.toLowerCase().includes(needle) ||
-        (organization.deletedByEmail?.toLowerCase().includes(needle) ?? false)
-      );
-    });
-  }, [deletedOrganizations, search, planFilter]);
-
-  const visibleOrganizations = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return organizations.filter((organization) => {
-      if (statusFilter === "NO_PLAN" && organization.planStatus !== null) return false;
-      if (
-        statusFilter !== "ALL" &&
-        statusFilter !== "NO_PLAN" &&
-        organization.planStatus !== statusFilter
-      ) {
-        return false;
-      }
-      if (planFilter === "NO_PLAN" && organization.planName !== null) return false;
-      if (planFilter !== "ALL" && planFilter !== "NO_PLAN" && organization.planName !== planFilter) {
-        return false;
-      }
-      if (!needle) return true;
-      return (
-        organization.name.toLowerCase().includes(needle) ||
-        organization.slug.toLowerCase().includes(needle) ||
-        organization.workspaces.some(
-          (workspace) =>
-            workspace.name.toLowerCase().includes(needle) ||
-            workspace.slug.toLowerCase().includes(needle),
-        )
-      );
-    });
-  }, [organizations, search, statusFilter, planFilter]);
+  const planNames = (list.meta.planNames as string[] | undefined) ?? [];
+  const hasNoPlan = Boolean(list.meta.hasNoPlan);
+  const scopeTotal = (list.meta.scopeTotal as number | undefined) ?? list.total;
+  const aliveTotal = (list.meta.aliveTotal as number | undefined) ?? 0;
+  const deletedTotal = (list.meta.deletedTotal as number | undefined) ?? deletedPreview.total;
+  const visibleOrganizations = isDeletedView
+    ? []
+    : (list.items as AdminOrganizationRow[]);
+  const visibleDeletedOrganizations = isDeletedView
+    ? (list.items as AdminDeletedOrganizationRow[])
+    : [];
 
   async function onboardCustomer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -297,7 +318,7 @@ export function OrganizationsManager({
       // A partial failure may still have created the organization —
       // refresh so it shows at the top of the list either way.
       clearFilters();
-      router.refresh();
+      refreshAll();
       return;
     }
     const ownerNote = data.owner.created
@@ -314,7 +335,7 @@ export function OrganizationsManager({
     );
     setOnboard({ organizationName: "", ownerName: "", ownerEmail: "", workspaceName: "" });
     clearFilters();
-    router.refresh();
+    refreshAll();
   }
 
 
@@ -336,7 +357,7 @@ export function OrganizationsManager({
       return;
     }
     setWorkspaceDrafts((prev) => ({ ...prev, [organizationId]: { name: "", ownerUserId: "" } }));
-    router.refresh();
+    refreshAll();
   }
 
   async function deleteOrganization() {
@@ -358,7 +379,7 @@ export function OrganizationsManager({
     setDeleteTarget(null);
     setDeletePassword("");
     setShowDeletePassword(false);
-    router.refresh();
+    refreshAll();
   }
 
   async function restoreOrganization(organizationId: string) {
@@ -373,7 +394,7 @@ export function OrganizationsManager({
       setRestoreError(error);
       return;
     }
-    router.refresh();
+    refreshAll();
   }
 
   async function purgeOrganization() {
@@ -395,7 +416,7 @@ export function OrganizationsManager({
     setPurgeTarget(null);
     setPurgePassword("");
     setShowPurgePassword(false);
-    router.refresh();
+    refreshAll();
   }
 
   return (
@@ -484,7 +505,7 @@ export function OrganizationsManager({
       </section>
 
 
-      {organizations.length > 0 || deletedOrganizations.length > 0 ? (
+      {aliveTotal > 0 || deletedTotal > 0 ? (
         <section
           className="bg-card flex flex-col gap-3 rounded-2xl border p-4 sm:p-5"
           aria-label="Search and filter organizations"
@@ -511,15 +532,15 @@ export function OrganizationsManager({
                 id="org-plan-filter"
                 className="border-input bg-background h-9 rounded-md border px-3 text-sm"
                 value={planFilter}
-                onChange={(e) => setPlanFilter(e.target.value)}
+                onChange={(e) => { setPlanFilter(e.target.value); setPage(1); }}
               >
                 <option value="ALL">All plans</option>
-                {planOptions.names.map((name) => (
+                {planNames.map((name) => (
                   <option key={name} value={name}>
                     {name}
                   </option>
                 ))}
-                {planOptions.hasNoPlan ? <option value="NO_PLAN">No plan</option> : null}
+                {hasNoPlan ? <option value="NO_PLAN">No plan</option> : null}
               </select>
             </div>
             {filtersActive ? (
@@ -543,7 +564,7 @@ export function OrganizationsManager({
               <button
                 key={value}
                 type="button"
-                onClick={() => setStatusFilter(value)}
+                onClick={() => { setStatusFilter(value); setPage(1); }}
                 className={
                   value === "DELETED"
                     ? statusFilter === value
@@ -564,24 +585,30 @@ export function OrganizationsManager({
               </button>
             ))}
             <span className="text-muted-foreground ml-auto text-xs tabular-nums">
-              {isDeletedView ? (
-                <>
-                  {visibleDeletedOrganizations.length} of {deletedOrganizations.length} deleted
-                  organization{deletedOrganizations.length === 1 ? "" : "s"}
-                </>
-              ) : (
-                <>
-                  {visibleOrganizations.length} of {organizations.length} organization
-                  {organizations.length === 1 ? "" : "s"}
-                </>
-              )}
+              {list.loading
+                ? "Loading…"
+                : isDeletedView
+                  ? `${list.total} of ${scopeTotal} deleted organization${scopeTotal === 1 ? "" : "s"}`
+                  : `${list.total} of ${scopeTotal} organization${scopeTotal === 1 ? "" : "s"}`}
             </span>
           </div>
         </section>
       ) : null}
 
+      {list.loadError ? (
+        <div className="border-destructive/40 bg-destructive/5 flex flex-wrap items-center gap-3 rounded-2xl border px-4 py-3">
+          <p className="text-destructive text-sm" role="alert">
+            {list.loadError}
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={list.retry}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
+
+      <div className={list.loading ? "flex flex-col gap-6 opacity-60" : "flex flex-col gap-6"}>
       {isDeletedView ? (
-        deletedOrganizations.length === 0 ? (
+        deletedTotal === 0 ? (
           <p className="text-muted-foreground bg-card rounded-2xl border px-4 py-10 text-center text-sm">
             No deleted organizations.
           </p>
@@ -604,7 +631,7 @@ export function OrganizationsManager({
             onPurge={(organization) => setPurgeTarget(organization)}
           />
         )
-      ) : organizations.length === 0 ? (
+      ) : aliveTotal === 0 && !filtersActive ? (
         <p className="text-muted-foreground bg-card rounded-2xl border px-4 py-10 text-center text-sm">
           No organizations yet. Create the first customer organization above.
         </p>
@@ -653,7 +680,7 @@ export function OrganizationsManager({
                   <h3 className="mt-0.5 truncate text-base font-semibold">{organization.name}</h3>
                 </div>
                 <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-                  Customer since {organization.createdLabel}
+                  Customer since {dateLabel(organization.createdAt)}
                 </span>
                 <Button
                   type="button"
@@ -748,6 +775,7 @@ export function OrganizationsManager({
                             channel{workspace.channelCount === 1 ? "" : "s"}
                           </span>
                           <WorkspaceAdminActions
+                            onChanged={refreshAll}
                             workspace={{
                               id: workspace.id,
                               name: workspace.name,
@@ -831,14 +859,46 @@ export function OrganizationsManager({
         })
       )}
 
-      {!isDeletedView && deletedOrganizations.length > 0 ? (
-        <DeletedOrganizationsList
-          organizations={deletedOrganizations}
+      </div>
+
+      <PaginationBar
+        page={list.page}
+        pageCount={list.totalPages}
+        onPageChange={setPage}
+        summary={
+          list.total > 0
+            ? `Showing ${(list.page - 1) * ADMIN_PAGE_SIZE + 1}–${Math.min(list.page * ADMIN_PAGE_SIZE, list.total)} of ${list.total} ${isDeletedView ? "deleted " : ""}organizations`
+            : undefined
+        }
+      />
+
+      {!isDeletedView && deletedPreview.items.length > 0 ? (
+        <>
+          <DeletedOrganizationsList
+            organizations={deletedPreview.items}
           restorePending={restorePending}
           restoreError={restoreError}
-          onRestore={(organizationId) => void restoreOrganization(organizationId)}
-          onPurge={(organization) => setPurgeTarget(organization)}
-        />
+            onRestore={(organizationId) => void restoreOrganization(organizationId)}
+            onPurge={(organization) => setPurgeTarget(organization)}
+          />
+          {deletedPreview.total > deletedPreview.items.length ? (
+            <p className="text-muted-foreground text-xs">
+              Showing {deletedPreview.items.length} of {deletedPreview.total} deleted
+              organizations —{" "}
+              <button
+                type="button"
+                className="font-medium underline underline-offset-2"
+                onClick={() => {
+                  setStatusFilter("DELETED");
+                  setPage(1);
+                }}
+              >
+                view all in the Deleted filter
+              </button>
+              .
+            </p>
+          ) : null}
+        </>
       ) : null}
 
       <AlertDialog

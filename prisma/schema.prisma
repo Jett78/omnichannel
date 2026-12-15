@@ -224,6 +224,9 @@ model Organization {
   invoices             Invoice[]
   payments             Payment[]
   billingRequests      BillingRequest[]
+
+  // Admin organizations list: deletedAt scope + createdAt sort.
+  @@index([deletedAt, createdAt])
 }
 
 model Workspace {
@@ -271,6 +274,8 @@ model Workspace {
   entitlementOverrides EntitlementOverride[]
 
   @@index([organizationId])
+  // Admin workspaces list sort (after organization name).
+  @@index([createdAt])
 }
 
 model Team {
@@ -1024,6 +1029,8 @@ model Subscription {
 
   @@index([organizationId, status])
   @@index([planId])
+  // Admin subscriptions/organizations status filter join.
+  @@index([status, organizationId])
 }
 
 /** Purchased extras (seats/channels/AI packs) added on top of plan limits. */

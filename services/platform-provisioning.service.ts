@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 
+import { clampPageSize, resolvePage } from "@/lib/admin-list";
 import { auth } from "@/lib/auth";
 import { getEnv } from "@/lib/env";
 import { AppError } from "@/lib/errors";
@@ -36,6 +37,7 @@ import {
   uniqueWorkspaceSlug,
   workspaceService,
 } from "@/services/workspace.service";
+import type { Prisma } from "@/generated/prisma/client";
 
 /**
  * Platform provisioning (Phase B) — everything the superadmin does to
@@ -178,13 +180,199 @@ function toAdminUserRow(user: {
 }
 
 export const platformProvisioningService = {
-  async listOrganizations(currentAdminId?: string) {
+  /**
+   * One page of organizations for the admin list (20/page).
+   * Server-side search (organization/workspace name+slug; deleted
+   * view also matches deletedByEmail), subscription-status filter
+   * (incl. NO_PLAN and the DELETED view) and plan-name filter — all
+   * in the database query, count with the same conditions. Nested
+   * workspaces, member counts and plan badges are loaded for the
+   * page's organizations only.
+   */
+  async listOrganizationsPage(
+    input: {
+      search?: string;
+      status?: string;
+      plan?: string;
+      page?: number;
+      pageSize?: number;
+    },
+    currentAdminId?: string,
+  ) {
+    const pageSize = clampPageSize(input.pageSize);
+    const search = input.search?.trim();
+    const status = input.status ?? "ALL";
+    const plan = input.plan ?? "ALL";
+    const deletedView = status === "DELETED";
+
+    const searchWhere: Prisma.OrganizationWhereInput = search
+      ? {
+          OR: [
+            { name: { contains: search, mode: "insensitive" } },
+            { slug: { contains: search, mode: "insensitive" } },
+            {
+              workspaces: {
+                some: {
+                  OR: [
+                    { name: { contains: search, mode: "insensitive" } },
+                    { slug: { contains: search, mode: "insensitive" } },
+                  ],
+                },
+              },
+            },
+            ...(deletedView
+              ? [{ deletedByEmail: { contains: search, mode: "insensitive" as const } }]
+              : []),
+          ],
+        }
+      : {};
+    // "Current" subscription = the one non-CANCELLED row (plan changes
+    // cancel the previous row), so a status/plan match on any
+    // non-CANCELLED subscription is a match on the current one.
+    const statusWhere: Prisma.OrganizationWhereInput =
+      deletedView || status === "ALL"
+        ? {}
+        : status === "NO_PLAN"
+          ? { subscriptions: { none: { status: { not: "CANCELLED" } } } }
+          : {
+              subscriptions: {
+                some: {
+                  status: status as Prisma.EnumSubscriptionStatusFilter["equals"],
+                },
+              },
+            };
+    const planWhere: Prisma.OrganizationWhereInput =
+      plan === "ALL"
+        ? {}
+        : plan === "NO_PLAN"
+          ? { subscriptions: { none: { status: { not: "CANCELLED" } } } }
+          : {
+              subscriptions: {
+                some: {
+                  status: { not: "CANCELLED" },
+                  plan: { name: plan },
+                },
+              },
+            };
+    const scopeWhere: Prisma.OrganizationWhereInput = deletedView
+      ? { deletedAt: { not: null } }
+      : { deletedAt: null };
+    const where: Prisma.OrganizationWhereInput = {
+      ...scopeWhere,
+      ...searchWhere,
+      ...statusWhere,
+      ...planWhere,
+    };
+
+    const [total, aliveTotal, deletedTotal, planRows, noPlanCount] = await Promise.all([
+      prisma.organization.count({ where }),
+      prisma.organization.count({ where: { deletedAt: null } }),
+      prisma.organization.count({ where: { deletedAt: { not: null } } }),
+      // Plans are bounded by nature — the filter dropdown loads names.
+      prisma.plan.findMany({
+        distinct: ["name"],
+        orderBy: { name: "asc" },
+        select: { name: true },
+      }),
+      prisma.organization.count({
+        where: { subscriptions: { none: { status: { not: "CANCELLED" } } } },
+      }),
+    ]);
+    const { page, totalPages, skip } = resolvePage(total, input.page, pageSize);
+    const meta = {
+      total,
+      page,
+      pageSize,
+      totalPages,
+      scopeTotal: deletedView ? deletedTotal : aliveTotal,
+      aliveTotal,
+      deletedTotal,
+      planNames: planRows.map((row) => row.name),
+      hasNoPlan: noPlanCount > 0,
+      view: deletedView ? ("deleted" as const) : ("alive" as const),
+    };
+
+    if (deletedView) {
+      const organizations = await prisma.organization.findMany({
+        where,
+        orderBy: [{ deletedAt: "desc" }, { id: "desc" }],
+        skip,
+        take: pageSize,
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          createdAt: true,
+          deletedAt: true,
+          deletedByEmail: true,
+          workspaces: { select: { id: true } },
+          subscriptions: {
+            where: { status: { not: "CANCELLED" as const } },
+            orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }],
+            take: 1,
+            select: { status: true, plan: { select: { name: true } } },
+          },
+        },
+      });
+      // Channel/conversation totals (permanent-delete dialog) scoped
+      // to this page's workspaces.
+      const workspaceIds = organizations.flatMap((o) => o.workspaces.map((w) => w.id));
+      const orgByWorkspace = new Map(
+        organizations.flatMap((o) => o.workspaces.map((w) => [w.id, o.id] as const)),
+      );
+      const [channelCounts, conversationCounts] = await Promise.all([
+        prisma.channel.groupBy({
+          by: ["workspaceId"],
+          where: { workspaceId: { in: workspaceIds } },
+          _count: { _all: true },
+        }),
+        prisma.conversation.groupBy({
+          by: ["workspaceId"],
+          where: { workspaceId: { in: workspaceIds } },
+          _count: { _all: true },
+        }),
+      ]);
+      const sumByOrg = (rows: { workspaceId: string; _count: { _all: number } }[]) => {
+        const sums = new Map<string, number>();
+        for (const row of rows) {
+          const orgId = orgByWorkspace.get(row.workspaceId);
+          if (orgId) sums.set(orgId, (sums.get(orgId) ?? 0) + row._count._all);
+        }
+        return sums;
+      };
+      const channelsByOrg = sumByOrg(channelCounts);
+      const conversationsByOrg = sumByOrg(conversationCounts);
+      return {
+        ...meta,
+        items: organizations.map((organization) => ({
+          id: organization.id,
+          name: organization.name,
+          slug: organization.slug,
+          createdAt: organization.createdAt,
+          deletedAt: organization.deletedAt,
+          deletedByEmail: organization.deletedByEmail,
+          workspaceCount: organization.workspaces.length,
+          channelCount: channelsByOrg.get(organization.id) ?? 0,
+          conversationCount: conversationsByOrg.get(organization.id) ?? 0,
+          planName: organization.subscriptions[0]?.plan.name ?? null,
+          planStatus: organization.subscriptions[0]?.status ?? null,
+        })),
+      };
+    }
+
     const organizations = await prisma.organization.findMany({
-      // Soft-deleted organizations live in their own section below.
-      where: { deletedAt: null },
+      where,
       // Newest first — a just-created organization lands at the top.
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip,
+      take: pageSize,
       include: {
+        subscriptions: {
+          where: { status: { not: "CANCELLED" as const } },
+          orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }],
+          take: 1,
+          select: { status: true, plan: { select: { name: true } } },
+        },
         workspaces: {
           select: {
             id: true,
@@ -197,60 +385,97 @@ export const platformProvisioningService = {
             members: {
               where: { role: "OWNER" },
               select: { user: { select: { id: true, email: true, name: true } } },
-              orderBy: { createdAt: "asc" },
+              orderBy: [{ createdAt: "asc" }, { id: "asc" }],
               take: 1,
             },
             _count: { select: { members: true, channels: true } },
           },
-          orderBy: { createdAt: "asc" },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         },
       },
     });
-    // Distinct members across the organization's workspaces.
-    const memberCounts = await prisma.workspaceMember.groupBy({
-      by: ["workspaceId"],
-      _count: { userId: true },
-    });
-    const membersByWorkspace = new Map(memberCounts.map((row) => [row.workspaceId, row._count.userId]));
-    // Warn before an admin deletes an organization they themselves
-    // belong to (they would lose that workspace access too; the
-    // /admin console is unaffected).
-    const adminWorkspaceIds = currentAdminId
-      ? new Set(
-          (
-            await prisma.workspaceMember.findMany({
-              where: { userId: currentAdminId },
-              select: { workspaceId: true },
-            })
-          ).map((row) => row.workspaceId),
-        )
-      : new Set<string>();
-    return organizations.map((organization) => ({
-      id: organization.id,
-      name: organization.name,
-      slug: organization.slug,
-      createdAt: organization.createdAt,
-      currentAdminIsMember: organization.workspaces.some((workspace) =>
-        adminWorkspaceIds.has(workspace.id),
-      ),
-      workspaceCount: organization.workspaces.length,
-      memberCount: organization.workspaces.reduce(
-        (total, workspace) => total + (membersByWorkspace.get(workspace.id) ?? 0),
-        0,
-      ),
-      workspaces: organization.workspaces.map((workspace) => ({
-        id: workspace.id,
-        name: workspace.name,
-        slug: workspace.slug,
-        createdAt: workspace.createdAt,
-        suspendedAt: workspace.suspendedAt,
-        suspendedByEmail: workspace.suspendedByEmail,
-        suspensionReason: workspace.suspensionReason,
-        owner: workspace.members[0]?.user ?? null,
-        memberCount: workspace._count.members,
-        channelCount: workspace._count.channels,
+    const pageWorkspaceIds = organizations.flatMap((o) => o.workspaces.map((w) => w.id));
+    // Member counts + acting-admin membership, scoped to the page.
+    const [memberCounts, adminMemberships] = await Promise.all([
+      prisma.workspaceMember.groupBy({
+        by: ["workspaceId"],
+        where: { workspaceId: { in: pageWorkspaceIds } },
+        _count: { userId: true },
+      }),
+      currentAdminId
+        ? prisma.workspaceMember.findMany({
+            where: { userId: currentAdminId, workspaceId: { in: pageWorkspaceIds } },
+            select: { workspaceId: true },
+          })
+        : Promise.resolve([] as { workspaceId: string }[]),
+    ]);
+    const membersByWorkspace = new Map(
+      memberCounts.map((row) => [row.workspaceId, row._count.userId]),
+    );
+    const adminWorkspaceIds = new Set(adminMemberships.map((row) => row.workspaceId));
+    return {
+      ...meta,
+      items: organizations.map((organization) => ({
+        id: organization.id,
+        name: organization.name,
+        slug: organization.slug,
+        createdAt: organization.createdAt,
+        // Warn before an admin deletes an organization they belong to.
+        currentAdminIsMember: organization.workspaces.some((workspace) =>
+          adminWorkspaceIds.has(workspace.id),
+        ),
+        workspaceCount: organization.workspaces.length,
+        memberCount: organization.workspaces.reduce(
+          (sum, workspace) => sum + (membersByWorkspace.get(workspace.id) ?? 0),
+          0,
+        ),
+        planName: organization.subscriptions[0]?.plan.name ?? null,
+        planStatus: organization.subscriptions[0]?.status ?? null,
+        workspaces: organization.workspaces.map((workspace) => ({
+          id: workspace.id,
+          name: workspace.name,
+          slug: workspace.slug,
+          createdAt: workspace.createdAt,
+          suspendedAt: workspace.suspendedAt,
+          suspendedByEmail: workspace.suspendedByEmail,
+          suspensionReason: workspace.suspensionReason,
+          owner: workspace.members[0]?.user ?? null,
+          memberCount: workspace._count.members,
+          channelCount: workspace._count.channels,
+        })),
       })),
-    }));
+    };
+  },
+
+  /**
+   * Organization-picker search (billing create-invoice): at most
+   * `limit` (default/cap 10) alive organizations by name/slug, plus
+   * the full match total for the "keep typing" hint.
+   */
+  async searchOrganizations(input: { q?: string; limit?: number }) {
+    const limit = Math.min(10, Math.max(1, Math.floor(input.limit ?? 10) || 10));
+    const q = input.q?.trim();
+    const where: Prisma.OrganizationWhereInput = {
+      deletedAt: null,
+      ...(q
+        ? {
+            OR: [
+              { name: { contains: q, mode: "insensitive" as const } },
+              { slug: { contains: q, mode: "insensitive" as const } },
+            ],
+          }
+        : {}),
+    };
+    const [total, items] = await Promise.all([
+      prisma.organization.count({ where }),
+      prisma.organization.findMany({
+        where,
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        take: limit,
+        select: { id: true, name: true, slug: true },
+      }),
+    ]);
+    return { items, total };
   },
 
   async createOrganization(admin: PlatformAdmin, rawInput: CreateOrganizationInput) {
@@ -265,55 +490,6 @@ export const platformProvisioningService = {
       metadata: { name: organization.name, slug: organization.slug },
     });
     return organization;
-  },
-
-  /** Soft-deleted organizations, most recently deleted first. */
-  async listDeletedOrganizations() {
-    const organizations = await prisma.organization.findMany({
-      where: { deletedAt: { not: null } },
-      orderBy: { deletedAt: "desc" },
-      select: {
-        id: true,
-        name: true,
-        slug: true,
-        createdAt: true,
-        deletedAt: true,
-        deletedByEmail: true,
-        _count: { select: { workspaces: true } },
-        // Channel/conversation totals so the permanent-delete dialog
-        // can state exactly what will be removed.
-        workspaces: {
-          select: { _count: { select: { channels: true, conversations: true } } },
-        },
-        // Current subscription (newest non-CANCELLED) so the Deleted
-        // filter view can apply the plan filter like the main list.
-        subscriptions: {
-          where: { status: { not: "CANCELLED" as const } },
-          orderBy: { createdAt: "desc" as const },
-          take: 1,
-          select: { status: true, plan: { select: { name: true } } },
-        },
-      },
-    });
-    return organizations.map((organization) => ({
-      id: organization.id,
-      name: organization.name,
-      slug: organization.slug,
-      createdAt: organization.createdAt,
-      deletedAt: organization.deletedAt,
-      deletedByEmail: organization.deletedByEmail,
-      workspaceCount: organization._count.workspaces,
-      channelCount: organization.workspaces.reduce(
-        (total, workspace) => total + workspace._count.channels,
-        0,
-      ),
-      conversationCount: organization.workspaces.reduce(
-        (total, workspace) => total + workspace._count.conversations,
-        0,
-      ),
-      planName: organization.subscriptions[0]?.plan.name ?? null,
-      planStatus: organization.subscriptions[0]?.status ?? null,
-    }));
   },
 
   /**
@@ -872,35 +1048,79 @@ export const platformProvisioningService = {
     return resumed;
   },
 
-  async listWorkspaces() {
-    const workspaces = await prisma.workspace.findMany({
+  /**
+   * One page of workspaces across organizations (20/page),
+   * server-side search by workspace/organization name+slug. Ordered
+   * by organization name so the grouped-by-organization display
+   * stays contiguous within the page.
+   */
+  async listWorkspacesPage(input: { search?: string; page?: number; pageSize?: number }) {
+    const pageSize = clampPageSize(input.pageSize);
+    const search = input.search?.trim();
+    const where: Prisma.WorkspaceWhereInput = {
       // Workspaces of soft-deleted organizations are hidden with them.
-      where: { organization: { deletedAt: null } },
-      orderBy: { createdAt: "asc" },
+      organization: { deletedAt: null },
+      ...(search
+        ? {
+            OR: [
+              { name: { contains: search, mode: "insensitive" as const } },
+              { slug: { contains: search, mode: "insensitive" as const } },
+              {
+                organization: {
+                  name: { contains: search, mode: "insensitive" as const },
+                },
+              },
+              {
+                organization: {
+                  slug: { contains: search, mode: "insensitive" as const },
+                },
+              },
+            ],
+          }
+        : {}),
+    };
+    const total = await prisma.workspace.count({ where });
+    const { page, totalPages, skip } = resolvePage(total, input.page, pageSize);
+    const workspaces = await prisma.workspace.findMany({
+      where,
+      orderBy: [
+        { organization: { name: "asc" } },
+        { organizationId: "asc" },
+        { createdAt: "asc" },
+        { id: "asc" },
+      ],
+      skip,
+      take: pageSize,
       include: {
         organization: { select: { id: true, name: true, slug: true } },
         members: {
           where: { role: "OWNER" },
           select: { user: { select: { id: true, email: true, name: true } } },
-          orderBy: { createdAt: "asc" },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
           take: 1,
         },
         _count: { select: { members: true, channels: true } },
       },
     });
-    return workspaces.map((workspace) => ({
-      id: workspace.id,
-      name: workspace.name,
-      slug: workspace.slug,
-      createdAt: workspace.createdAt,
-      suspendedAt: workspace.suspendedAt,
-      suspendedByEmail: workspace.suspendedByEmail,
-      suspensionReason: workspace.suspensionReason,
-      organization: workspace.organization,
-      owner: workspace.members[0]?.user ?? null,
-      memberCount: workspace._count.members,
-      channelCount: workspace._count.channels,
-    }));
+    return {
+      items: workspaces.map((workspace) => ({
+        id: workspace.id,
+        name: workspace.name,
+        slug: workspace.slug,
+        createdAt: workspace.createdAt,
+        suspendedAt: workspace.suspendedAt,
+        suspendedByEmail: workspace.suspendedByEmail,
+        suspensionReason: workspace.suspensionReason,
+        organization: workspace.organization,
+        owner: workspace.members[0]?.user ?? null,
+        memberCount: workspace._count.members,
+        channelCount: workspace._count.channels,
+      })),
+      total,
+      page,
+      pageSize,
+      totalPages,
+    };
   },
 
   /**

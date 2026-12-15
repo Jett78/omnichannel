@@ -1,16 +1,42 @@
 import { NextResponse } from "next/server";
 
+import { parseAdminListParams } from "@/lib/admin-list";
 import { apiError, parseJsonBody } from "@/lib/api";
 import { requirePlatformAdminApi } from "@/lib/platform-admin";
 import { assignSubscriptionSchema } from "@/lib/validations";
 import { platformPlansService } from "@/services/platform-plans.service";
 
-/** Platform admin only (404 for everyone else) — Phase C subscriptions. */
+const STATUSES = [
+  "ALL",
+  "TRIALING",
+  "ACTIVE",
+  "PAST_DUE",
+  "READ_ONLY",
+  "SUSPENDED",
+  "NO_PLAN",
+] as const;
+
+/**
+ * Platform admin only (404 for everyone else). One page of
+ * subscription summaries — server-side search/status filter/
+ * pagination; usage computed for the page only.
+ * ?search=&status=ALL|TRIALING|…|NO_PLAN&page=1&pageSize=20
+ */
 export async function GET(request: Request) {
   try {
     await requirePlatformAdminApi(request);
-    const rows = await platformPlansService.listSubscriptions();
-    return NextResponse.json({ rows });
+    const { search, page, pageSize, params } = parseAdminListParams(request);
+    const statusParam = params.get("status") ?? "ALL";
+    const status = (STATUSES as readonly string[]).includes(statusParam)
+      ? statusParam
+      : "ALL";
+    const result = await platformPlansService.listSubscriptionSummariesPage({
+      search,
+      status,
+      page,
+      pageSize,
+    });
+    return NextResponse.json(result);
   } catch (error) {
     return apiError(error);
   }

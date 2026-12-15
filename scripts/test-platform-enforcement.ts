@@ -443,8 +443,8 @@ async function main(): Promise<void> {
     reason: "Probe: one conversation per month",
   });
   await setMode(superadmin.cookie, a.subscription.id, "SOFT");
-  const usageRes = await request("GET", "/api/admin/usage", superadmin.cookie);
-  const usageRow = (usageRes.json?.rows ?? usageRes.json?.organizations ?? usageRes.json ?? [])
+  const usageRes = await request("GET", "/api/admin/usage?pageSize=100", superadmin.cookie);
+  const usageRow = (usageRes.json?.items ?? [])
     .find?.((r: any) => r.organization?.id === a.organization.id);
   check(
     "usage counts 1 distinct active conversation this month (old one excluded)",

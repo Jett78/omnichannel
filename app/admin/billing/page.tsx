@@ -3,7 +3,6 @@ import { connection } from "next/server";
 import { PageHeader } from "@/components/layout/page-header";
 import { BillingManager } from "@/features/admin/billing-manager";
 import { requirePlatformAdminPage } from "@/lib/platform-admin";
-import { prisma } from "@/lib/prisma";
 import { billingService } from "@/services/billing.service";
 
 function dateLabel(date: Date | null): string | null {
@@ -18,17 +17,12 @@ export default async function AdminBillingPage() {
   // Guard before any query — layout guard alone leaks via streaming.
   await requirePlatformAdminPage();
 
-  const [invoices, payments, requests, organizations] = await Promise.all([
+  // Create-invoice organization picker searches server-side
+  // (OrganizationPicker, max 10) — no full organization list here.
+  const [invoices, payments, requests] = await Promise.all([
     billingService.listInvoices(),
     billingService.listPayments(),
     billingService.listBillingRequests(),
-    // Create-invoice picker: soft-deleted organizations excluded
-    // (their invoice/payment history below stays visible).
-    prisma.organization.findMany({
-      where: { deletedAt: null },
-      orderBy: { createdAt: "asc" },
-      select: { id: true, name: true },
-    }),
   ]);
   const now = new Date();
 
@@ -39,7 +33,6 @@ export default async function AdminBillingPage() {
         description="Manual billing: issue invoices, record offline payments, review upgrade requests. Full payment activates or extends the subscription."
       />
       <BillingManager
-        organizations={organizations}
         invoices={invoices.map((invoice) => ({
           id: invoice.id,
           number: invoice.number,

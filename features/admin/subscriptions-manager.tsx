@@ -1,16 +1,23 @@
 "use client";
 
-import { Building2, ChevronRight } from "lucide-react";
+import { Building2, ChevronRight, Search, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
+import { PaginationBar } from "@/components/pagination-bar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { adminFetch, formatLimit, formatNpr } from "@/features/admin/plan-format";
+import {
+  ADMIN_PAGE_SIZE,
+  SEARCH_DEBOUNCE_MS,
+  useServerList,
+  type ServerListPageData,
+} from "@/features/admin/use-server-list";
 import { ENTITLEMENT_KEYS, ENTITLEMENT_REGISTRY, QUANTITY_KEYS } from "@/lib/entitlements-registry";
 
 export interface AdminSubscriptionRow {
@@ -83,26 +90,117 @@ function usageLabel(usage: number, limit: number | boolean | null) {
   return typeof limit === "number" ? `${usage} / ${limit}` : `${usage} / ∞`;
 }
 
+/** Raw API row (ISO dates) → rendered row (date labels). */
+export interface AdminSubscriptionSummaryApiRow {
+  organization: { id: string; name: string; slug: string };
+  subscription: {
+    id: string;
+    plan: { id: string; code: string; version: number; name: string };
+    status: string;
+    billingInterval: string;
+    enforcementMode: string;
+    currentPeriodEnd: string | Date | null;
+    trialEndsAt: string | Date | null;
+    pendingPlanId: string | null;
+    pendingInterval: string | null;
+    addons: { key: string; quantity: number }[];
+  } | null;
+  overrides: {
+    id: string;
+    workspaceId: string | null;
+    key: string;
+    value: number | boolean | null;
+    reason: string;
+    expiresAt: string | Date | null;
+  }[];
+  usageSummary: AdminSubscriptionSummaryRow["usageSummary"];
+  openInvoiceCount: number;
+  openInvoiceTotal: number;
+}
+
+function label(value: string | Date | null): string | null {
+  return value
+    ? new Date(value).toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      })
+    : null;
+}
+
+export function toSubscriptionSummaryRow(
+  row: AdminSubscriptionSummaryApiRow,
+): AdminSubscriptionSummaryRow {
+  return {
+    organization: row.organization,
+    subscription: row.subscription
+      ? {
+          id: row.subscription.id,
+          plan: row.subscription.plan,
+          status: row.subscription.status,
+          billingInterval: row.subscription.billingInterval,
+          enforcementMode: row.subscription.enforcementMode,
+          currentPeriodEndLabel: label(row.subscription.currentPeriodEnd),
+          trialEndsAtLabel: label(row.subscription.trialEndsAt),
+          pendingPlanId: row.subscription.pendingPlanId,
+          pendingInterval: row.subscription.pendingInterval,
+          addons: row.subscription.addons,
+        }
+      : null,
+    overrides: row.overrides.map((override) => ({
+      id: override.id,
+      workspaceId: override.workspaceId,
+      key: override.key,
+      value: override.value,
+      reason: override.reason,
+      expiresAtLabel: label(override.expiresAt),
+    })),
+    usageSummary: row.usageSummary,
+    openInvoiceCount: row.openInvoiceCount,
+    openInvoiceTotal: row.openInvoiceTotal,
+  };
+}
+
 /**
  * Subscriptions table: one summary row per organization; click a
  * row for the full detail page. Status filter chips + lifecycle
  * sweep live here; everything else is inside the detail.
  */
-export function SubscriptionsTable({ rows }: { rows: AdminSubscriptionSummaryRow[] }) {
+export function SubscriptionsTable({
+  initialPage,
+}: {
+  initialPage: ServerListPageData<AdminSubscriptionSummaryRow>;
+}) {
   const router = useRouter();
   const [filter, setFilter] = useState<string>("ALL");
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [pending, setPending] = useState(false);
   const [lifecycleResult, setLifecycleResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const filters = ["ALL", "TRIALING", "ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "NO_PLAN"];
-  const visible = rows.filter((row) =>
-    filter === "ALL"
-      ? true
-      : filter === "NO_PLAN"
-        ? row.subscription === null
-        : row.subscription?.status === filter,
-  );
+
+  // SERVER-paginated (20/page): search + status filter run in the
+  // database; usage is computed for the page's organizations only.
+  const list = useServerList<AdminSubscriptionSummaryRow>({
+    endpoint: "/api/admin/subscriptions",
+    initial: initialPage,
+    params: { search: debouncedSearch.trim() || undefined, status: filter },
+    mapItem: (row) =>
+      toSubscriptionSummaryRow(row as unknown as AdminSubscriptionSummaryApiRow),
+    errorMessage: "Could not load subscriptions.",
+  });
+  const { setPage } = list;
+  const visible = list.items;
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [search, setPage]);
 
   async function runLifecycle() {
     setError(null);
@@ -126,7 +224,7 @@ export function SubscriptionsTable({ rows }: { rows: AdminSubscriptionSummaryRow
               .map((t) => `${t.organizationName}: ${t.from} → ${t.to}`)
               .join(", ")}`,
       );
-      router.refresh();
+      list.reload();
     } catch {
       setError("Lifecycle run failed — network error");
     } finally {
@@ -154,12 +252,59 @@ export function SubscriptionsTable({ rows }: { rows: AdminSubscriptionSummaryRow
         </p>
       ) : null}
 
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative min-w-56 flex-1">
+          <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+          <Label htmlFor="subscription-search" className="sr-only">
+            Search organizations
+          </Label>
+          <Input
+            id="subscription-search"
+            className="pl-8"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search by organization name…"
+          />
+        </div>
+        {debouncedSearch.trim() ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setSearch("");
+              setDebouncedSearch("");
+              setPage(1);
+            }}
+          >
+            <X className="size-4" />
+            Clear search
+          </Button>
+        ) : null}
+        <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+          {list.loading
+            ? "Loading…"
+            : `${list.total} organization${list.total === 1 ? "" : "s"}`}
+        </span>
+      </div>
+
+      {list.loadError ? (
+        <div className="border-destructive/40 bg-destructive/5 flex flex-wrap items-center gap-3 rounded-2xl border px-4 py-3">
+          <p className="text-destructive text-sm" role="alert">
+            {list.loadError}
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={list.retry}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
+
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by status">
         {filters.map((value) => (
           <button
             key={value}
             type="button"
-            onClick={() => setFilter(value)}
+            onClick={() => { setFilter(value); setPage(1); }}
             className={
               filter === value
                 ? "bg-indigo-600 rounded-full px-3 py-1 text-xs font-medium text-white"
@@ -171,7 +316,7 @@ export function SubscriptionsTable({ rows }: { rows: AdminSubscriptionSummaryRow
         ))}
       </div>
 
-      <section className="bg-card overflow-hidden rounded-2xl border" aria-label="Subscriptions">
+      <section className={`bg-card overflow-hidden rounded-2xl border ${list.loading ? "opacity-60" : ""}`} aria-label="Subscriptions">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[760px] text-sm">
             <thead>
@@ -266,7 +411,7 @@ export function SubscriptionsTable({ rows }: { rows: AdminSubscriptionSummaryRow
               {visible.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="text-muted-foreground px-4 py-10 text-center">
-                    No organizations match this filter.
+                    No organizations match this search and filter.
                   </td>
                 </tr>
               ) : null}
@@ -274,6 +419,17 @@ export function SubscriptionsTable({ rows }: { rows: AdminSubscriptionSummaryRow
           </table>
         </div>
       </section>
+
+      <PaginationBar
+        page={list.page}
+        pageCount={list.totalPages}
+        onPageChange={setPage}
+        summary={
+          list.total > 0
+            ? `Showing ${(list.page - 1) * ADMIN_PAGE_SIZE + 1}–${Math.min(list.page * ADMIN_PAGE_SIZE, list.total)} of ${list.total} organizations`
+            : undefined
+        }
+      />
     </div>
   );
 }
