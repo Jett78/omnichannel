@@ -7,7 +7,8 @@ import { requirePlatformAdminPage } from "@/lib/platform-admin";
 /**
  * Platform audit log (Phase B): read-only superadmin action trail.
  * Guard + header render on the server; entries load client-side via
- * React Query (GET /api/admin/audit) so revisits render from cache.
+ * React Query (GET /api/admin/audit, server-paginated with search /
+ * action / date filters) so revisits render from cache.
  */
 export default async function AdminAuditPage() {
   await connection();
@@ -18,7 +19,7 @@ export default async function AdminAuditPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Audit log"
-        description="Latest 100 platform actions — provisioning, grants, and revocations."
+        description="Every platform action — provisioning, grants, and revocations. Search and filter the full history."
       />
       <AuditManager />
     </div>

@@ -78,7 +78,7 @@ export const adminKeys = {
   subscriptionDetail: (organizationId: string) =>
     ["admin", "subscriptions", "detail", organizationId] as const,
   usage: (params: Record<string, unknown>) => ["admin", "usage", params] as const,
-  audit: ["admin", "audit"] as const,
+  audit: (params: Record<string, unknown>) => ["admin", "audit", params] as const,
 };
 
 /**
@@ -109,11 +109,20 @@ export const ORGANIZATIONS_DEFAULT_PARAMS: AdminListParams = {
   plan: "ALL",
 };
 export const USERS_DEFAULT_PARAMS: AdminListParams = { role: "ALL" };
-export const WORKSPACES_DEFAULT_PARAMS: AdminListParams = {};
+export const WORKSPACES_DEFAULT_PARAMS: AdminListParams = {
+  sort: "newest",
+  status: "ALL",
+};
 export const SUBSCRIPTIONS_DEFAULT_PARAMS: AdminListParams = {
   status: "ALL",
 };
-export const USAGE_DEFAULT_PARAMS: AdminListParams = {};
+export const USAGE_DEFAULT_PARAMS: AdminListParams = {
+  sort: "newest",
+  plan: "ALL",
+  status: "ALL",
+  health: "ALL",
+};
+export const AUDIT_DEFAULT_PARAMS: AdminListParams = { action: "ALL" };
 
 export const ADMIN_DEFAULT_PARAMS = {
   organizations: ORGANIZATIONS_DEFAULT_PARAMS,
@@ -121,6 +130,7 @@ export const ADMIN_DEFAULT_PARAMS = {
   workspaces: WORKSPACES_DEFAULT_PARAMS,
   subscriptions: SUBSCRIPTIONS_DEFAULT_PARAMS,
   usage: USAGE_DEFAULT_PARAMS,
+  audit: AUDIT_DEFAULT_PARAMS,
 } as const;
 
 /** Deleted-organizations preview params (Organizations page bottom). */
@@ -202,10 +212,12 @@ export function plansOptions<T = unknown>() {
 }
 
 export function auditOptions<T = unknown>() {
-  return queryOptions({
-    queryKey: adminKeys.audit,
-    queryFn: () => fetchAdminJson<T>("/api/admin/audit", "Could not load the audit log."),
-  });
+  return listPageOptions<T>(
+    ["admin", "audit"],
+    "/api/admin/audit",
+    AUDIT_DEFAULT_PARAMS,
+    "Could not load the audit log.",
+  );
 }
 
 export function overviewOptions<T = unknown>() {

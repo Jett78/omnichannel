@@ -716,7 +716,7 @@ model PlatformAuditLog {
 
   actor User? @relation("PlatformAuditActor", fields: [actorId], references: [id], onDelete: SetNull)
 
-  @@index([createdAt])
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
   @@index([action])
 }
 

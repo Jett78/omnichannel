@@ -210,9 +210,64 @@ async function main() {
   const ws2 = await request("GET", `/api/admin/workspaces?search=${q}&page=2`, cookie);
   check("workspaces page 2: remaining 5", ws2.json?.items?.length === 5);
   check(
-    "workspaces ordered by organization name (grouping contiguous)",
-    ws1.json?.items?.[0]?.organization?.name === `${PREFIX} Org 00`,
-    ws1.json?.items?.[0]?.organization?.name,
+    "workspaces default sort newest first",
+    ws1.json?.items?.[0]?.name === `${PREFIX} Workspace 24`,
+    ws1.json?.items?.[0]?.name,
+  );
+  const wsOldest = await request(
+    "GET",
+    `/api/admin/workspaces?search=${q}&sort=oldest&page=1`,
+    cookie,
+  );
+  check(
+    "workspaces sort=oldest first row is Workspace 00",
+    wsOldest.json?.items?.[0]?.name === `${PREFIX} Workspace 00`,
+    wsOldest.json?.items?.[0]?.name,
+  );
+  const wsNameAsc = await request(
+    "GET",
+    `/api/admin/workspaces?search=${q}&sort=name_asc&page=1`,
+    cookie,
+  );
+  const wsNameDesc = await request(
+    "GET",
+    `/api/admin/workspaces?search=${q}&sort=name_desc&page=1`,
+    cookie,
+  );
+  check(
+    "workspaces sort name A-Z / Z-A",
+    wsNameAsc.json?.items?.[0]?.name === `${PREFIX} Workspace 00` &&
+      wsNameDesc.json?.items?.[0]?.name === `${PREFIX} Workspace 24`,
+    `${wsNameAsc.json?.items?.[0]?.name} / ${wsNameDesc.json?.items?.[0]?.name}`,
+  );
+  await prisma.workspace.updateMany({
+    where: { organizationId: orgIds[3] },
+    data: { suspendedAt: new Date(), suspendedByEmail: "probe@example.com" },
+  });
+  const wsSuspended = await request(
+    "GET",
+    `/api/admin/workspaces?search=${q}&status=SUSPENDED`,
+    cookie,
+  );
+  const wsActive = await request(
+    "GET",
+    `/api/admin/workspaces?search=${q}&status=ACTIVE`,
+    cookie,
+  );
+  check(
+    "workspaces status filter suspended=1 active=24",
+    wsSuspended.json?.total === 1 && wsActive.json?.total === 24,
+    `${wsSuspended.json?.total}/${wsActive.json?.total}`,
+  );
+  const wsOrg = await request(
+    "GET",
+    `/api/admin/workspaces?organizationId=${orgIds[5]}`,
+    cookie,
+  );
+  check(
+    "workspaces organization filter narrows to 1",
+    wsOrg.json?.total === 1 && wsOrg.json?.items?.[0]?.organization?.id === orgIds[5],
+    `${wsOrg.json?.total}`,
   );
 
   // ── Subscriptions ─────────────────────────────────────────────────
@@ -264,7 +319,117 @@ async function main() {
   );
   const usage2 = await request("GET", `/api/admin/usage?search=${q}&page=2`, cookie);
   check("usage page 2: remaining 5", usage2.json?.items?.length === 5);
-  const usageStarter = (usage1.json?.items ?? []).find(
+  check(
+    "usage default sort newest first",
+    usage1.json?.items?.[0]?.organization?.name === `${PREFIX} Org 24`,
+    usage1.json?.items?.[0]?.organization?.name,
+  );
+  const usageNameAsc = await request(
+    "GET",
+    `/api/admin/usage?search=${q}&sort=name_asc`,
+    cookie,
+  );
+  check(
+    "usage sort name A-Z first row Org 00",
+    usageNameAsc.json?.items?.[0]?.organization?.name === `${PREFIX} Org 00`,
+    usageNameAsc.json?.items?.[0]?.organization?.name,
+  );
+  const usagePlan = await request(
+    "GET",
+    `/api/admin/usage?search=${q}&plan=Starter`,
+    cookie,
+  );
+  const usageStatus = await request(
+    "GET",
+    `/api/admin/usage?search=${q}&status=ACTIVE`,
+    cookie,
+  );
+  check(
+    "usage plan=Starter → 10, status=ACTIVE → 15",
+    usagePlan.json?.total === 10 && usageStatus.json?.total === 15,
+    `${usagePlan.json?.total}/${usageStatus.json?.total}`,
+  );
+  const usageHealthNoPlan = await request(
+    "GET",
+    `/api/admin/usage?search=${q}&health=NO_PLAN`,
+    cookie,
+  );
+  check(
+    "usage health=NO_PLAN → 10, all no-plan",
+    usageHealthNoPlan.json?.total === 10 &&
+      (usageHealthNoPlan.json?.items ?? []).every((r: any) => r.health === "NO_PLAN"),
+    `${usageHealthNoPlan.json?.total}`,
+  );
+  // Health positives: org 1 gets workspaces.max=1 with 1 workspace
+  // (100% → NEAR); org 0 gets members.max=0 plus a member (OVER).
+  await prisma.entitlementOverride.create({
+    data: {
+      organizationId: orgIds[1] as string,
+      key: "workspaces.max",
+      value: 1,
+      reason: "probe near-limit",
+    },
+  });
+  await prisma.entitlementOverride.create({
+    data: {
+      organizationId: orgIds[0] as string,
+      key: "members.max",
+      value: 0,
+      reason: "probe over-limit",
+    },
+  });
+  const demoUser = await prisma.user.findUnique({ where: { email: "demo@uoi.local" } });
+  const org0Workspace = await prisma.workspace.findFirst({
+    where: { organizationId: orgIds[0] },
+  });
+  if (demoUser && org0Workspace) {
+    await prisma.workspaceMember.create({
+      data: { workspaceId: org0Workspace.id, userId: demoUser.id, role: "OWNER" },
+    });
+  }
+  const usageHealthNear = await request(
+    "GET",
+    `/api/admin/usage?search=${q}&health=NEAR`,
+    cookie,
+  );
+  // Every Starter/Pro fixture org is also 1/1 on workspaces.max,
+  // so NEAR = 15 plan orgs minus org 0 (OVER) = 14, org 1 among them.
+  check(
+    "usage health=NEAR → 14 plan orgs at 100% incl. org 1",
+    usageHealthNear.json?.total === 14 &&
+      (usageHealthNear.json?.items ?? []).some(
+        (r: any) => r.organization.id === orgIds[1] && r.maxUsagePercent === 100,
+      ),
+    JSON.stringify({
+      total: usageHealthNear.json?.total,
+      pct: usageHealthNear.json?.items?.[0]?.maxUsagePercent,
+    }),
+  );
+  const usageHealthOver = await request(
+    "GET",
+    `/api/admin/usage?search=${q}&health=OVER`,
+    cookie,
+  );
+  check(
+    "usage health=OVER → org 0 over seat limit",
+    usageHealthOver.json?.total === 1 &&
+      usageHealthOver.json?.items?.[0]?.organization?.id === orgIds[0],
+    `${usageHealthOver.json?.total}`,
+  );
+  const usageSortUsage = await request(
+    "GET",
+    `/api/admin/usage?search=${q}&sort=usage_desc`,
+    cookie,
+  );
+  const percents = (usageSortUsage.json?.items ?? []).map((r: any) => r.maxUsagePercent);
+  check(
+    "usage sort=usage_desc descending percents, plans list present",
+    percents.every((p: number, i: number) => i === 0 || percents[i - 1] >= p) &&
+      Array.isArray(usageSortUsage.json?.plans) &&
+      usageSortUsage.json.plans.includes("Starter"),
+    JSON.stringify(percents.slice(0, 5)),
+  );
+  const usageStarter = (usagePlan.json?.items ?? []).find(
     (r: any) => r.organization.id === orgIds[0],
   );
   check(

@@ -1,4 +1,5 @@
-import { clampPageSize, resolvePage } from "@/lib/admin-list";
+import { clampPageSize, resolvePage, type AdminSort } from "@/lib/admin-list";
+import { QUANTITY_KEYS } from "@/lib/entitlements-registry";
 import {
   ENTITLEMENT_KEYS,
   ENTITLEMENT_REGISTRY,
@@ -708,13 +709,57 @@ export const platformPlansService = {
   },
 
   /**
-   * Usage report page: organizations (20/page, search by name/slug)
-   * with plan, effective entitlements and current usage — computed
-   * batched for the page's organizations only.
+   * Usage report page: organizations (20/page) with plan, effective
+   * entitlements and current usage — computed batched for the page
+   * only. Filters that suit usage: search (name/slug), plan,
+   * subscription status, and usage health (near limit >=80%, over
+   * limit, no plan). Sort: newest/oldest/name in the database;
+   * highest-usage-% and the health filter need computed usage, so
+   * they run over a bounded candidate set (ids matching the DB
+   * filters, capped at 1,000) with the same batched queries —
+   * query count stays fixed; `healthCapped` reports honestly if
+   * the candidate set was truncated.
    */
-  async usageReportPage(input: { search?: string; page?: number; pageSize?: number }) {
+  async usageReportPage(input: {
+    search?: string;
+    sort?: AdminSort;
+    plan?: string;
+    status?: string;
+    health?: string;
+    page?: number;
+    pageSize?: number;
+  }) {
     const pageSize = clampPageSize(input.pageSize);
     const search = input.search?.trim();
+    const plan = input.plan ?? "ALL";
+    const status = input.status ?? "ALL";
+    const health = input.health ?? "ALL";
+    const sort = input.sort ?? "newest";
+    const subscriptionFilters: Prisma.OrganizationWhereInput[] = [];
+    if (plan === "NO_PLAN") {
+      subscriptionFilters.push({
+        subscriptions: { none: { status: { not: "CANCELLED" as const } } },
+      });
+    } else if (plan !== "ALL") {
+      subscriptionFilters.push({
+        subscriptions: {
+          some: { status: { not: "CANCELLED" as const }, plan: { name: plan } },
+        },
+      });
+    }
+    if (status === "NO_PLAN") {
+      subscriptionFilters.push({
+        subscriptions: { none: { status: { not: "CANCELLED" as const } } },
+      });
+    } else if (status !== "ALL") {
+      subscriptionFilters.push({
+        subscriptions: {
+          some: {
+            status: status as Prisma.EnumSubscriptionStatusFilter["equals"],
+          },
+        },
+      });
+    }
     const where: Prisma.OrganizationWhereInput = {
       deletedAt: null,
       ...(search
@@ -725,31 +770,110 @@ export const platformPlansService = {
             ],
           }
         : {}),
+      ...(subscriptionFilters.length > 0 ? { AND: subscriptionFilters } : {}),
     };
-    const total = await prisma.organization.count({ where });
-    const { page, totalPages, skip } = resolvePage(total, input.page, pageSize);
-    const organizations = await prisma.organization.findMany({
+    const orderBy: Prisma.OrganizationOrderByWithRelationInput[] =
+      sort === "oldest"
+        ? [{ createdAt: "asc" }, { id: "asc" }]
+        : sort === "name_asc"
+          ? [{ name: "asc" }, { id: "asc" }]
+          : sort === "name_desc"
+            ? [{ name: "desc" }, { id: "desc" }]
+            : [{ createdAt: "desc" }, { id: "desc" }];
+
+    const planRows = await prisma.plan.findMany({
+      select: { name: true },
+      distinct: ["name"],
+      orderBy: { name: "asc" },
+    });
+    const plans = planRows.map((row) => row.name);
+
+    type OrgRow = { id: string; name: string; slug: string };
+    const buildItems = async (organizations: OrgRow[]) => {
+      const organizationIds = organizations.map((o) => o.id);
+      const [effectiveByOrg, usageByOrg] = await Promise.all([
+        getEffectiveEntitlementsForOrganizations(organizationIds),
+        getOrganizationUsageForOrganizations(organizationIds),
+      ]);
+      return organizations.map((organization) => {
+        const effective = effectiveByOrg.get(organization.id);
+        const usage = usageByOrg.get(organization.id);
+        let maxUsagePercent = 0;
+        for (const key of QUANTITY_KEYS) {
+          const limit = effective?.values[key];
+          const used = usage?.byKey[key];
+          if (typeof limit === "number" && typeof used === "number") {
+            const percent = limit > 0 ? (used / limit) * 100 : used > 0 ? 999 : 0;
+            if (percent > maxUsagePercent) maxUsagePercent = percent;
+          }
+        }
+        return {
+          organization,
+          effective,
+          usage,
+          maxUsagePercent: Math.round(maxUsagePercent),
+          health: !effective?.plan
+            ? ("NO_PLAN" as const)
+            : maxUsagePercent > 100
+              ? ("OVER" as const)
+              : maxUsagePercent >= 80
+                ? ("NEAR" as const)
+                : ("OK" as const),
+        };
+      });
+    };
+
+    const needsComputed = health !== "ALL" || sort === "usage_desc";
+    if (!needsComputed) {
+      const total = await prisma.organization.count({ where });
+      const { page, totalPages, skip } = resolvePage(total, input.page, pageSize);
+      const organizations = await prisma.organization.findMany({
+        where,
+        orderBy,
+        skip,
+        take: pageSize,
+        select: { id: true, name: true, slug: true },
+      });
+      return {
+        items: await buildItems(organizations),
+        total,
+        page,
+        pageSize,
+        totalPages,
+        plans,
+        healthCapped: false,
+      };
+    }
+
+    const CAP = 1000;
+    const candidates = await prisma.organization.findMany({
       where,
-      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-      skip,
-      take: pageSize,
+      orderBy,
+      take: CAP + 1,
       select: { id: true, name: true, slug: true },
     });
-    const organizationIds = organizations.map((o) => o.id);
-    const [effectiveByOrg, usageByOrg] = await Promise.all([
-      getEffectiveEntitlementsForOrganizations(organizationIds),
-      getOrganizationUsageForOrganizations(organizationIds),
-    ]);
+    const healthCapped = candidates.length > CAP;
+    const computed = await buildItems(candidates.slice(0, CAP));
+    const filtered =
+      health === "ALL" ? computed : computed.filter((item) => item.health === health);
+    if (sort === "usage_desc") {
+      filtered.sort(
+        (a, b) =>
+          b.maxUsagePercent - a.maxUsagePercent ||
+          a.organization.name.localeCompare(b.organization.name) ||
+          a.organization.id.localeCompare(b.organization.id),
+      );
+    }
+    const total = filtered.length;
+    const { page, totalPages, skip } = resolvePage(total, input.page, pageSize);
     return {
-      items: organizations.map((organization) => ({
-        organization,
-        effective: effectiveByOrg.get(organization.id),
-        usage: usageByOrg.get(organization.id),
-      })),
+      items: filtered.slice(skip, skip + pageSize),
       total,
       page,
       pageSize,
       totalPages,
+      plans,
+      healthCapped,
     };
   },
 

@@ -30,6 +30,25 @@ export function resolvePage(
   return { page: resolved, totalPages, skip: (resolved - 1) * pageSize };
 }
 
+/**
+ * Sort orders shared by admin lists. `usage_desc` (highest usage %)
+ * only applies where usage is computed (Usage page); other lists
+ * fall back to newest for unknown values.
+ */
+export type AdminSort = "newest" | "oldest" | "name_asc" | "name_desc" | "usage_desc";
+
+export function parseAdminSort(value: string | null | undefined): AdminSort {
+  switch (value) {
+    case "oldest":
+    case "name_asc":
+    case "name_desc":
+    case "usage_desc":
+      return value;
+    default:
+      return "newest";
+  }
+}
+
 /** Parse ?search=&page=&pageSize= shared by the admin list endpoints. */
 export function parseAdminListParams(request: Request): {
   search?: string;

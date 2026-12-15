@@ -19,7 +19,7 @@ export default async function AdminWorkspacesPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Workspaces"
-        description="Every workspace across all organizations, grouped by customer. Edit, suspend or resume a workspace here; create new ones from the Organizations page."
+        description="Every workspace across all organizations. Edit, suspend or resume a workspace here; create new ones from the Organizations page."
       />
       <WorkspacesManager />
     </div>

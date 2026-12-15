@@ -1,13 +1,17 @@
 "use client";
 
-import { Building2, Layers, Search, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { PaginationBar } from "@/components/pagination-bar";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { AdminListSkeleton } from "@/features/admin/admin-skeletons";
+import { WORKSPACES_DEFAULT_PARAMS } from "@/features/admin/admin-queries";
+import { AdminTableSkeleton } from "@/features/admin/admin-skeletons";
+import { OrganizationPicker } from "@/features/admin/organization-picker";
+import { SortSelect, type AdminSortValue } from "@/features/admin/sort-select";
 import {
   ADMIN_PAGE_SIZE,
   SEARCH_DEBOUNCE_MS,
@@ -37,21 +41,37 @@ function dateLabel(value: string): string {
   });
 }
 
+const STATUS_FILTERS: { value: string; label: string }[] = [
+  { value: "ALL", label: "All" },
+  { value: "ACTIVE", label: "Active" },
+  { value: "SUSPENDED", label: "Suspended" },
+];
+
 /**
- * Workspaces list: SERVER-paginated (20/page) with debounced search
- * by workspace/organization name. Rows arrive ordered by
- * organization name, so grouping under organization headers stays
- * contiguous within the page.
+ * Workspaces list: table like Users, SERVER-paginated (20/page)
+ * with debounced search, server-side sort (newest/oldest/name),
+ * status filter and an async organization picker filter (max 10).
  */
 export function WorkspacesManager() {
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [sort, setSort] = useState<AdminSortValue>(
+    (WORKSPACES_DEFAULT_PARAMS.sort as AdminSortValue) ?? "newest",
+  );
+  const [statusFilter, setStatusFilter] = useState(WORKSPACES_DEFAULT_PARAMS.status ?? "ALL");
+  const [organizationId, setOrganizationId] = useState("");
 
   const list = useServerList<AdminWorkspaceListRow>({
     endpoint: "/api/admin/workspaces",
-    // Initial params match WORKSPACES_DEFAULT_PARAMS (search hashes
-    // away when undefined) so the sidebar prefetch hits this cache.
-    params: { search: debouncedSearch.trim() || undefined },
+    // Initial params match WORKSPACES_DEFAULT_PARAMS (search and
+    // organizationId hash away when undefined) so the sidebar
+    // prefetch hits this cache.
+    params: {
+      search: debouncedSearch.trim() || undefined,
+      sort,
+      status: statusFilter,
+      organizationId: organizationId || undefined,
+    },
     errorMessage: "Could not load workspaces.",
     queryKey: ["admin", "workspaces"],
   });
@@ -65,26 +85,21 @@ export function WorkspacesManager() {
     return () => clearTimeout(timer);
   }, [search, setPage]);
 
-  const groups = new Map<
-    string,
-    { organization: AdminWorkspaceListRow["organization"]; workspaces: AdminWorkspaceListRow[] }
-  >();
-  for (const workspace of list.items) {
-    const group = groups.get(workspace.organization.id) ?? {
-      organization: workspace.organization,
-      workspaces: [],
-    };
-    group.workspaces.push(workspace);
-    groups.set(workspace.organization.id, group);
+  const filtersActive =
+    debouncedSearch.trim() !== "" || statusFilter !== "ALL" || organizationId !== "";
+
+  function clearFilters() {
+    setSearch("");
+    setDebouncedSearch("");
+    setStatusFilter("ALL");
+    setOrganizationId("");
+    setPage(1);
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <section
-        className="bg-card flex flex-wrap items-center gap-3 rounded-2xl border p-4 sm:p-5"
-        aria-label="Search workspaces"
-      >
-        <div className="relative min-w-56 flex-1">
+    <section className="bg-card rounded-2xl border" aria-label="Workspaces">
+      <div className="flex flex-wrap items-center gap-3 border-b px-4 py-3 sm:px-5">
+        <div className="relative min-w-56 flex-1 sm:max-w-sm">
           <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
           <Label htmlFor="workspace-search" className="sr-only">
             Search workspaces
@@ -94,31 +109,60 @@ export function WorkspacesManager() {
             className="pl-8"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by workspace or organization name…"
+            placeholder="Search workspace or organization…"
           />
         </div>
-        {debouncedSearch.trim() ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setSearch("");
-              setDebouncedSearch("");
+        <div className="w-56">
+          <OrganizationPicker
+            id="workspace-org-filter"
+            value={organizationId}
+            onChange={(next) => {
+              setOrganizationId(next);
               setPage(1);
             }}
-          >
+            placeholder="All organizations"
+          />
+        </div>
+        <SortSelect
+          id="workspace-sort"
+          value={sort}
+          onChange={(next) => {
+            setSort(next);
+            setPage(1);
+          }}
+        />
+        <div className="flex flex-wrap gap-1.5" aria-label="Filter by status">
+          {STATUS_FILTERS.map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => {
+                setStatusFilter(value);
+                setPage(1);
+              }}
+              className={
+                statusFilter === value
+                  ? "bg-indigo-600 rounded-full px-3 py-1 text-xs font-medium text-white"
+                  : "bg-card text-muted-foreground hover:text-foreground rounded-full border px-3 py-1 text-xs font-medium"
+              }
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {filtersActive ? (
+          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
             <X className="size-4" />
-            Clear search
+            Clear filters
           </Button>
         ) : null}
         <span className="text-muted-foreground ml-auto text-xs tabular-nums">
           {list.loading ? "Loading…" : `${list.total} workspace${list.total === 1 ? "" : "s"}`}
         </span>
-      </section>
+      </div>
 
       {list.loadError ? (
-        <div className="border-destructive/40 bg-destructive/5 flex flex-wrap items-center gap-3 rounded-2xl border px-4 py-3">
+        <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
           <p className="text-destructive text-sm" role="alert">
             {list.loadError}
           </p>
@@ -126,117 +170,121 @@ export function WorkspacesManager() {
             Retry
           </Button>
         </div>
-      ) : null}
-
-      {list.initialLoading ? (
-        <AdminListSkeleton />
-      ) : (
-        <div className={list.loading ? "flex flex-col gap-6 opacity-60" : "flex flex-col gap-6"}>
-          {list.items.length === 0 ? (
-            <p className="text-muted-foreground bg-card rounded-2xl border px-4 py-10 text-center text-sm">
-              {debouncedSearch.trim()
-                ? "No workspaces match this search."
-                : "No workspaces yet. Create an organization first, then its workspace."}
-            </p>
-          ) : (
-            [...groups.values()].map(({ organization, workspaces }) => (
-              <section
-                key={organization.id}
-                className="bg-card rounded-2xl border"
-                aria-label={`Workspaces of ${organization.name}`}
-              >
-                <div className="bg-muted/30 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-t-2xl border-b px-4 py-3.5 sm:px-5">
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-300">
-                    <Building2 className="size-4.5" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <span className="text-muted-foreground block text-[11px] font-semibold tracking-wider uppercase">
-                      Organization
-                    </span>
-                    <h3 className="truncate text-sm font-semibold">{organization.name}</h3>
-                  </div>
-                  <span className="bg-muted text-muted-foreground shrink-0 rounded-full px-2 py-0.5 text-xs font-medium tabular-nums">
-                    {workspaces.length} workspace{workspaces.length === 1 ? "" : "s"}
-                    {list.totalPages > 1 ? " on this page" : ""}
-                  </span>
-                </div>
-
-                <ul className="divide-y">
-                  {workspaces.map((workspace) => (
-                    <li
-                      key={workspace.id}
-                      className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 sm:px-5 ${
-                        workspace.suspendedAt ? "opacity-60" : ""
-                      }`}
-                    >
-                      <span className="bg-muted/40 text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-lg border">
-                        <Layers className="size-4" />
-                      </span>
-                      <span className="min-w-0 flex-1 basis-48">
-                        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="truncate text-sm font-medium">{workspace.name}</span>
-                          {workspace.suspendedAt ? <SuspendedBadge /> : null}
-                        </span>
-                        <span className="text-muted-foreground block truncate font-mono text-xs">
-                          /{workspace.slug}
-                        </span>
-                        {workspace.suspendedAt ? (
-                          <span className="text-muted-foreground block truncate text-xs">
-                            Suspended {dateLabel(workspace.suspendedAt)}
-                            {workspace.suspendedByEmail ? ` by ${workspace.suspendedByEmail}` : ""}
-                            {workspace.suspensionReason ? ` — ${workspace.suspensionReason}` : ""}
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="text-muted-foreground min-w-0 text-xs">
-                        {workspace.owner ? (
-                          <>
-                            Owner{" "}
-                            <span className="text-foreground font-medium">
-                              {workspace.owner.name}
-                            </span>{" "}
-                            <span className="break-all">({workspace.owner.email})</span>
-                          </>
-                        ) : (
-                          <span className="text-amber-600 dark:text-amber-400">No owner</span>
-                        )}
-                      </span>
-                      <span className="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">
-                        {workspace.memberCount} member{workspace.memberCount === 1 ? "" : "s"} ·{" "}
-                        {workspace.channelCount} channel{workspace.channelCount === 1 ? "" : "s"} ·{" "}
-                        {dateLabel(workspace.createdAt)}
-                      </span>
-                      <WorkspaceAdminActions
-                        onChanged={list.reload}
-                        workspace={{
-                          id: workspace.id,
-                          name: workspace.name,
-                          slug: workspace.slug,
-                          suspendedAt: workspace.suspendedAt,
-                          suspendedByEmail: workspace.suspendedByEmail,
-                          suspensionReason: workspace.suspensionReason,
-                          owner: workspace.owner,
-                        }}
-                      />
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ))
-          )}
+      ) : list.initialLoading ? (
+        <AdminTableSkeleton />
+      ) : list.total === 0 && !filtersActive ? (
+        <p className="text-muted-foreground px-4 py-10 text-center text-sm">
+          No workspaces yet. Create an organization first, then its workspace.
+        </p>
+      ) : list.items.length === 0 && !list.loading ? (
+        <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
+          <p className="text-muted-foreground text-sm">
+            No workspaces match this search and filters.
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={clearFilters}>
+            Clear filters
+          </Button>
         </div>
+      ) : (
+        <>
+          <div className={list.loading ? "overflow-x-auto opacity-60" : "overflow-x-auto"}>
+            <table className="w-full min-w-[900px] text-sm">
+              <thead>
+                <tr className="bg-muted/30 text-muted-foreground border-b text-left text-xs">
+                  <th className="px-4 py-2.5 font-medium sm:px-5">Workspace</th>
+                  <th className="px-3 py-2.5 font-medium">Organization</th>
+                  <th className="px-3 py-2.5 font-medium">Owner</th>
+                  <th className="px-3 py-2.5 font-medium">Members</th>
+                  <th className="px-3 py-2.5 font-medium">Channels</th>
+                  <th className="px-3 py-2.5 font-medium">Status</th>
+                  <th className="px-3 py-2.5 font-medium">Created</th>
+                  <th className="px-3 py-2.5 font-medium">
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {list.items.map((workspace) => (
+                  <tr
+                    key={workspace.id}
+                    className={`hover:bg-muted/30 ${workspace.suspendedAt ? "opacity-60" : ""}`}
+                  >
+                    <td className="px-4 py-3 sm:px-5">
+                      <p className="font-medium">{workspace.name}</p>
+                      <p className="text-muted-foreground font-mono text-xs">/{workspace.slug}</p>
+                      {workspace.suspendedAt ? (
+                        <p className="text-muted-foreground text-xs">
+                          Suspended {dateLabel(workspace.suspendedAt)}
+                          {workspace.suspendedByEmail ? ` by ${workspace.suspendedByEmail}` : ""}
+                          {workspace.suspensionReason ? ` — ${workspace.suspensionReason}` : ""}
+                        </p>
+                      ) : null}
+                    </td>
+                    <td className="px-3 py-3">
+                      <p className="font-medium">{workspace.organization.name}</p>
+                      <p className="text-muted-foreground font-mono text-xs">
+                        /{workspace.organization.slug}
+                      </p>
+                    </td>
+                    <td className="px-3 py-3">
+                      {workspace.owner ? (
+                        <>
+                          <p className="font-medium">{workspace.owner.name}</p>
+                          <p className="text-muted-foreground text-xs break-all">
+                            {workspace.owner.email}
+                          </p>
+                        </>
+                      ) : (
+                        <span className="text-amber-600 dark:text-amber-400">No owner</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-3 tabular-nums">{workspace.memberCount}</td>
+                    <td className="px-3 py-3 tabular-nums">{workspace.channelCount}</td>
+                    <td className="px-3 py-3">
+                      {workspace.suspendedAt ? (
+                        <SuspendedBadge />
+                      ) : (
+                        <Badge variant="success">Active</Badge>
+                      )}
+                    </td>
+                    <td className="text-muted-foreground px-3 py-3 whitespace-nowrap">
+                      {dateLabel(workspace.createdAt)}
+                    </td>
+                    <td className="px-3 py-3">
+                      <div className="flex justify-end">
+                        <WorkspaceAdminActions
+                          onChanged={list.reload}
+                          workspace={{
+                            id: workspace.id,
+                            name: workspace.name,
+                            slug: workspace.slug,
+                            suspendedAt: workspace.suspendedAt,
+                            suspendedByEmail: workspace.suspendedByEmail,
+                            suspensionReason: workspace.suspensionReason,
+                            owner: workspace.owner,
+                          }}
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="border-t px-4 py-3 sm:px-5">
+            <PaginationBar
+              page={list.page}
+              pageCount={list.totalPages}
+              onPageChange={setPage}
+              summary={
+                list.total > 0
+                  ? `Showing ${(list.page - 1) * ADMIN_PAGE_SIZE + 1}–${Math.min(list.page * ADMIN_PAGE_SIZE, list.total)} of ${list.total} workspaces`
+                  : undefined
+              }
+            />
+          </div>
+        </>
       )}
-
-      <PaginationBar
-        page={list.page}
-        pageCount={list.totalPages}
-        onPageChange={setPage}
-        summary={
-          list.total > 0
-            ? `Showing ${(list.page - 1) * ADMIN_PAGE_SIZE + 1}–${Math.min(list.page * ADMIN_PAGE_SIZE, list.total)} of ${list.total} workspaces`
-            : undefined
-        }
-      />
-    </div>
+    </section>
   );
 }

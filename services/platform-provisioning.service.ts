@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { clampPageSize, resolvePage } from "@/lib/admin-list";
+import { clampPageSize, resolvePage, type AdminSort } from "@/lib/admin-list";
 import { auth } from "@/lib/auth";
 import { getEnv } from "@/lib/env";
 import { AppError } from "@/lib/errors";
@@ -1094,12 +1094,25 @@ export const platformProvisioningService = {
    * by organization name so the grouped-by-organization display
    * stays contiguous within the page.
    */
-  async listWorkspacesPage(input: { search?: string; page?: number; pageSize?: number }) {
+  async listWorkspacesPage(input: {
+    search?: string;
+    sort?: AdminSort;
+    status?: string;
+    organizationId?: string;
+    page?: number;
+    pageSize?: number;
+  }) {
     const pageSize = clampPageSize(input.pageSize);
     const search = input.search?.trim();
     const where: Prisma.WorkspaceWhereInput = {
       // Workspaces of soft-deleted organizations are hidden with them.
       organization: { deletedAt: null },
+      ...(input.organizationId ? { organizationId: input.organizationId } : {}),
+      ...(input.status === "ACTIVE"
+        ? { suspendedAt: null }
+        : input.status === "SUSPENDED"
+          ? { suspendedAt: { not: null } }
+          : {}),
       ...(search
         ? {
             OR: [
@@ -1121,14 +1134,17 @@ export const platformProvisioningService = {
     };
     const total = await prisma.workspace.count({ where });
     const { page, totalPages, skip } = resolvePage(total, input.page, pageSize);
+    const orderBy: Prisma.WorkspaceOrderByWithRelationInput[] =
+      input.sort === "oldest"
+        ? [{ createdAt: "asc" }, { id: "asc" }]
+        : input.sort === "name_asc"
+          ? [{ name: "asc" }, { id: "asc" }]
+          : input.sort === "name_desc"
+            ? [{ name: "desc" }, { id: "desc" }]
+            : [{ createdAt: "desc" }, { id: "desc" }];
     const workspaces = await prisma.workspace.findMany({
       where,
-      orderBy: [
-        { organization: { name: "asc" } },
-        { organizationId: "asc" },
-        { createdAt: "asc" },
-        { id: "asc" },
-      ],
+      orderBy,
       skip,
       take: pageSize,
       include: {

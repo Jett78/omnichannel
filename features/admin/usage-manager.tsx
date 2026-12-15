@@ -9,7 +9,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { USAGE_DEFAULT_PARAMS } from "@/features/admin/admin-queries";
 import { formatLimit, formatUsageValue } from "@/features/admin/plan-format";
+import { SortSelect, type AdminSortValue } from "@/features/admin/sort-select";
 import { AdminListSkeleton } from "@/features/admin/admin-skeletons";
 import {
   ADMIN_PAGE_SIZE,
@@ -31,6 +33,8 @@ export interface AdminUsageRow {
     values: Record<EntitlementKey, number | boolean | null>;
     sources: Record<EntitlementKey, string>;
   };
+  maxUsagePercent: number;
+  health: "OK" | "NEAR" | "OVER" | "NO_PLAN";
   usage: {
     seats: number;
     pendingInvitations: number;
@@ -42,24 +46,71 @@ export interface AdminUsageRow {
   };
 }
 
+const STATUS_FILTERS: { value: string; label: string }[] = [
+  { value: "ALL", label: "All statuses" },
+  { value: "ACTIVE", label: "Active" },
+  { value: "PAST_DUE", label: "Past due" },
+  { value: "READ_ONLY", label: "Read-only" },
+  { value: "SUSPENDED", label: "Suspended" },
+  { value: "NO_PLAN", label: "No plan" },
+];
+
+const HEALTH_FILTERS: { value: string; label: string }[] = [
+  { value: "ALL", label: "All usage" },
+  { value: "NEAR", label: "Near limit (≥80%)" },
+  { value: "OVER", label: "Over limit" },
+  { value: "NO_PLAN", label: "No plan" },
+];
+
 /**
  * Usage list: SERVER-paginated organizations (20/page) with
- * debounced search; entitlements/usage are computed batched for
- * the page only.
+ * debounced search and usage-suited filters — plan, subscription
+ * status, usage health (near/over limit, no plan) — plus sort
+ * (newest/oldest/name/highest usage %). Entitlements/usage are
+ * computed batched for the page only (bounded candidate set when
+ * health or usage sort is active; the API flags truncation).
  */
 export function UsageManager() {
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [sort, setSort] = useState<AdminSortValue>(
+    (USAGE_DEFAULT_PARAMS.sort as AdminSortValue) ?? "newest",
+  );
+  const [planFilter, setPlanFilter] = useState(USAGE_DEFAULT_PARAMS.plan ?? "ALL");
+  const [statusFilter, setStatusFilter] = useState(USAGE_DEFAULT_PARAMS.status ?? "ALL");
+  const [healthFilter, setHealthFilter] = useState(USAGE_DEFAULT_PARAMS.health ?? "ALL");
 
   const list = useServerList<AdminUsageRow>({
     endpoint: "/api/admin/usage",
     // Initial params match USAGE_DEFAULT_PARAMS (search hashes away
     // when undefined) so the sidebar prefetch hits this cache.
-    params: { search: debouncedSearch.trim() || undefined },
+    params: {
+      search: debouncedSearch.trim() || undefined,
+      sort,
+      plan: planFilter,
+      status: statusFilter,
+      health: healthFilter,
+    },
     errorMessage: "Could not load usage.",
     queryKey: ["admin", "usage"],
   });
   const { setPage } = list;
+  const plans = Array.isArray(list.meta.plans) ? (list.meta.plans as string[]) : [];
+  const healthCapped = list.meta.healthCapped === true;
+  const filtersActive =
+    debouncedSearch.trim() !== "" ||
+    planFilter !== "ALL" ||
+    statusFilter !== "ALL" ||
+    healthFilter !== "ALL";
+
+  function clearFilters() {
+    setSearch("");
+    setDebouncedSearch("");
+    setPlanFilter("ALL");
+    setStatusFilter("ALL");
+    setHealthFilter("ALL");
+    setPage(1);
+  }
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -88,24 +139,92 @@ export function UsageManager() {
             placeholder="Search by organization name…"
           />
         </div>
-        {debouncedSearch.trim() ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setSearch("");
-              setDebouncedSearch("");
+        <div>
+          <Label htmlFor="usage-plan-filter" className="sr-only">
+            Filter by plan
+          </Label>
+          <select
+            id="usage-plan-filter"
+            className="border-input bg-background h-9 rounded-md border px-3 text-sm"
+            value={planFilter}
+            onChange={(e) => {
+              setPlanFilter(e.target.value);
               setPage(1);
             }}
           >
+            <option value="ALL">All plans</option>
+            {plans.map((plan) => (
+              <option key={plan} value={plan}>
+                {plan}
+              </option>
+            ))}
+            <option value="NO_PLAN">No plan</option>
+          </select>
+        </div>
+        <div>
+          <Label htmlFor="usage-status-filter" className="sr-only">
+            Filter by subscription status
+          </Label>
+          <select
+            id="usage-status-filter"
+            className="border-input bg-background h-9 rounded-md border px-3 text-sm"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
+          >
+            {STATUS_FILTERS.map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <Label htmlFor="usage-health-filter" className="sr-only">
+            Filter by usage health
+          </Label>
+          <select
+            id="usage-health-filter"
+            className="border-input bg-background h-9 rounded-md border px-3 text-sm"
+            value={healthFilter}
+            onChange={(e) => {
+              setHealthFilter(e.target.value);
+              setPage(1);
+            }}
+          >
+            {HEALTH_FILTERS.map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <SortSelect
+          id="usage-sort"
+          value={sort}
+          includeUsage
+          onChange={(next) => {
+            setSort(next);
+            setPage(1);
+          }}
+        />
+        {filtersActive ? (
+          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
             <X className="size-4" />
-            Clear search
+            Clear filters
           </Button>
         ) : null}
         <span className="text-muted-foreground ml-auto text-xs tabular-nums">
           {list.loading ? "Loading…" : `${list.total} organization${list.total === 1 ? "" : "s"}`}
         </span>
+        {healthCapped ? (
+          <p className="text-muted-foreground w-full text-xs">
+            Usage-health results cover the first 1,000 matching organizations — narrow the
+            search or filters to see the rest.
+          </p>
+        ) : null}
       </section>
 
       {list.loadError ? (
@@ -129,14 +248,14 @@ export function UsageManager() {
           {list.items.length === 0 ? (
             <Card>
               <CardContent className="text-muted-foreground py-8 text-center text-sm">
-                {debouncedSearch.trim()
-                  ? "No organizations match this search."
+                {filtersActive
+                  ? "No organizations match this search and filters."
                   : "No organizations yet. Create one on the Organizations page."}
               </CardContent>
             </Card>
           ) : null}
 
-          {list.items.map(({ organization, effective, usage }) => (
+          {list.items.map(({ organization, effective, usage, maxUsagePercent, health }) => (
             <Card key={organization.id}>
               <CardHeader>
                 <div className="flex flex-wrap items-center gap-2">
@@ -157,6 +276,13 @@ export function UsageManager() {
                       </Badge>
                       <Badge variant="muted">{effective.subscription.enforcementMode}</Badge>
                     </>
+                  ) : null}
+                  {health === "OVER" ? (
+                    <Badge variant="destructive">Over limit · {maxUsagePercent}%</Badge>
+                  ) : health === "NEAR" ? (
+                    <Badge variant="warning">Near limit · {maxUsagePercent}%</Badge>
+                  ) : effective.plan ? (
+                    <Badge variant="muted">Peak usage {maxUsagePercent}%</Badge>
                   ) : null}
                 </div>
                 <CardDescription>
