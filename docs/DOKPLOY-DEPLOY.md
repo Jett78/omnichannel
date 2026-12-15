@@ -90,6 +90,16 @@ Deploy and watch the logs. The first build takes several minutes
 five services running, `web` healthcheck green, worker logs showing
 the BullMQ workers started and the boot recovery sweep ran.
 
+Schema migrations run automatically: the `web` service command is
+`npx prisma migrate deploy && npm run start`, so every redeploy
+(including CI/CD auto-deploys) applies pending migrations before
+serving traffic, and `worker`/`realtime` wait for web to be healthy.
+Never deploy code with a schema change expecting a manual migration
+step afterwards — that gap left the VPS database behind the code on
+2026-12-15 and every sign-in failed with a 500. If a migration
+fails, web does not start and its healthcheck stays red; check the
+web logs for the Prisma error.
+
 ## Database migration (Neon → the postgres container)
 
 Do this once, at cutover, while the old deployment is quiet (the
