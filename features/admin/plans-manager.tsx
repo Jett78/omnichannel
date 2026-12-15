@@ -80,7 +80,7 @@ export function PlansManager() {
     values: Record<string, number | boolean | null>;
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AdminPlanRow | null>(null);
-  const [createForm, setCreateForm] = useState({ code: "", name: "", cloneFromPlanId: "" });
+  const [createForm, setCreateForm] = useState({ name: "", cloneFromPlanId: "" });
 
   async function run(action: string, fn: () => Promise<string | null>) {
     setError(null);
@@ -99,12 +99,11 @@ export function PlansManager() {
     event.preventDefault();
     const ok = await run("create", () =>
       adminFetch("/api/admin/plans", "POST", {
-        code: createForm.code,
         name: createForm.name,
         cloneFromPlanId: createForm.cloneFromPlanId || undefined,
       }),
     );
-    if (ok) setCreateForm({ code: "", name: "", cloneFromPlanId: "" });
+    if (ok) setCreateForm({ name: "", cloneFromPlanId: "" });
   }
 
   function startEdit(plan: AdminPlanRow) {
@@ -172,17 +171,6 @@ export function PlansManager() {
         <CardContent>
           <form onSubmit={createPlan} className="flex flex-wrap items-end gap-3">
             <div className="min-w-40 flex-1">
-              <Label htmlFor="plan-code">Code</Label>
-              <Input
-                id="plan-code"
-                className="mt-1.5"
-                placeholder="starter"
-                value={createForm.code}
-                onChange={(e) => setCreateForm({ ...createForm, code: e.target.value })}
-                required
-              />
-            </div>
-            <div className="min-w-40 flex-1">
               <Label htmlFor="plan-name">Name</Label>
               <Input
                 id="plan-name"
@@ -204,7 +192,7 @@ export function PlansManager() {
                 <option value="">Blank (registry defaults)</option>
                 {plans.map((plan) => (
                   <option key={plan.id} value={plan.id}>
-                    {plan.name} ({plan.code} v{plan.version}, {plan.status.toLowerCase()})
+                    {plan.name} (v{plan.version}, {plan.status.toLowerCase()})
                   </option>
                 ))}
               </select>
@@ -298,7 +286,7 @@ export function PlansManager() {
             <CardTitle>
               {plan.name}{" "}
               <span className="text-muted-foreground text-sm font-normal">
-                {plan.code} v{plan.version}
+                v{plan.version}
               </span>
             </CardTitle>
             <Badge
@@ -374,7 +362,6 @@ export function PlansManager() {
                   onClick={() =>
                     run(`clone-${plan.id}`, () =>
                       adminFetch("/api/admin/plans", "POST", {
-                        code: plan.code,
                         name: plan.name,
                         isPublic: plan.isPublic,
                         sortOrder: plan.sortOrder,

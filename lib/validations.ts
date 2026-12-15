@@ -502,12 +502,7 @@ export const planPriceInputSchema = z.object({
 });
 
 export const createPlanSchema = z.object({
-  code: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .regex(/^[a-z0-9][a-z0-9-]*$/, "Code must be lowercase letters, numbers and dashes")
-    .max(40),
+  // No code field: derived server-side from name (client-sent code stripped).
   name: z.string().trim().min(2).max(60),
   description: z.string().trim().max(300).optional(),
   isPublic: z.boolean().default(true),

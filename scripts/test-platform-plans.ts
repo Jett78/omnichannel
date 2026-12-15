@@ -181,19 +181,20 @@ async function main(): Promise<void> {
   );
 
   // ── Draft → edit → publish → edit in place → clone v2 ──────────────────
-  const probeCode = `probe-${runId}`;
+  const probeCode = `probe-plan-${runId}`;
   cleanupPlanCodes.push(probeCode);
   const created = await request("POST", "/api/admin/plans", superadmin.cookie, {
-    code: probeCode,
-    name: "Probe Plan",
+    code: "client-sent-code-ignored",
+    name: `Probe Plan ${runId}`,
     cloneFromPlanId: starter.id,
   });
   check(
-    "create draft plan (clone starter) → 201 DRAFT v1",
+    "create draft plan (clone starter) → 201 DRAFT v1, code derived from name, client code ignored",
     created.status === 201 &&
       created.json?.plan?.status === "DRAFT" &&
-      created.json?.plan?.version === 1,
-    `got ${created.status}`,
+      created.json?.plan?.version === 1 &&
+      created.json?.plan?.code === probeCode,
+    `got ${created.status} code=${created.json?.plan?.code}`,
   );
   const draftId = created.json?.plan?.id as string;
 
@@ -218,16 +219,16 @@ async function main(): Promise<void> {
   );
 
   const cloned = await request("POST", "/api/admin/plans", superadmin.cookie, {
-    code: probeCode,
-    name: "Probe Plan",
+    name: `Probe Plan ${runId}`,
     cloneFromPlanId: draftId,
   });
   check(
-    "clone published → DRAFT v2 with edited values",
+    "clone published (same name) → DRAFT v2 same code with edited values",
     cloned.status === 201 &&
       cloned.json?.plan?.version === 2 &&
+      cloned.json?.plan?.code === probeCode &&
       cloned.json?.plan?.status === "DRAFT",
-    `got ${cloned.status} v${cloned.json?.plan?.version}`,
+    `got ${cloned.status} v${cloned.json?.plan?.version} code=${cloned.json?.plan?.code}`,
   );
 
   // ── Organization + owner ────────────────────────────────────────────

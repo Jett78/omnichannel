@@ -14,6 +14,7 @@ import {
 import { AppError } from "@/lib/errors";
 import { logPlatformAction, type PlatformAdmin } from "@/lib/platform-admin";
 import { prisma } from "@/lib/prisma";
+import { slugify } from "@/lib/slug";
 import {
   assignSubscriptionSchema,
   createEntitlementOverrideSchema,
@@ -65,6 +66,30 @@ function assertEntitlementEntries(entitlements: Record<string, unknown>) {
     if (kind === "quantity" && value !== null && typeof value !== "number") {
       throw AppError.badRequest(`${key} is a quantity and must be a number or null (unlimited)`);
     }
+  }
+}
+
+/** Plan code is internal-only, derived from the name (Jeet: name is enough). */
+function planCodeBase(name: string): string {
+  const base = slugify(name).slice(0, 40).replace(/-+$/g, "");
+  return base === "workspace" || base.length < 2 ? "plan" : base;
+}
+
+type PlanCodeClient = Pick<typeof prisma, "plan">;
+
+/** First free code for base: base, base-2, base-3… (excluding self). */
+async function uniquePlanCode(
+  client: PlanCodeClient,
+  base: string,
+  excludePlanId?: string,
+): Promise<string> {
+  for (let suffix = 1; ; suffix++) {
+    const candidate = suffix === 1 ? base : `${base}-${suffix}`;
+    const clash = await client.plan.findFirst({
+      where: { code: candidate, ...(excludePlanId ? { id: { not: excludePlanId } } : {}) },
+      select: { id: true },
+    });
+    if (!clash) return candidate;
   }
 }
 
@@ -209,12 +234,6 @@ export const platformPlansService = {
    */
   async createPlan(admin: PlatformAdmin, rawInput: CreatePlanInput) {
     const input = createPlanSchema.parse(rawInput);
-    const latest = await prisma.plan.findFirst({
-      where: { code: input.code },
-      orderBy: { version: "desc" },
-      select: { version: true },
-    });
-    const version = (latest?.version ?? 0) + 1;
 
     let entitlements: { key: string; value: Prisma.InputJsonValue }[] = ENTITLEMENT_KEYS.map(
       (key) => ({ key, value: ENTITLEMENT_REGISTRY[key].default as Prisma.InputJsonValue }),
@@ -224,23 +243,38 @@ export const platformPlansService = {
       { interval: "MONTH", amount: 0, compareAtAmount: null },
     ];
 
+    let cloneSource: Awaited<ReturnType<typeof planWithCounts>> = null;
     if (input.cloneFromPlanId) {
-      const source = await planWithCounts(input.cloneFromPlanId);
-      if (!source) throw AppError.badRequest("Plan to clone from does not exist");
-      entitlements = source.entitlements.map((e) => ({
+      cloneSource = await planWithCounts(input.cloneFromPlanId);
+      if (!cloneSource) throw AppError.badRequest("Plan to clone from does not exist");
+      entitlements = cloneSource.entitlements.map((e) => ({
         key: e.key,
         value: e.value as Prisma.InputJsonValue,
       }));
-      prices = source.prices.map((p) => ({
+      prices = cloneSource.prices.map((p) => ({
         interval: p.interval,
         amount: p.amount,
         compareAtAmount: p.compareAtAmount,
       }));
     }
 
+    // Clone-to-new-version (same name) keeps the source code and bumps
+    // version; any other create derives a deduped code from the name.
+    const isNewVersion = cloneSource !== null && input.name === cloneSource.name;
+    const code = isNewVersion && cloneSource
+      ? cloneSource.code
+      : await uniquePlanCode(prisma, planCodeBase(input.name));
+    const version = isNewVersion
+      ? ((await prisma.plan.findFirst({
+          where: { code },
+          orderBy: { version: "desc" },
+          select: { version: true },
+        }))?.version ?? 0) + 1
+      : 1;
+
     const plan = await prisma.plan.create({
       data: {
-        code: input.code,
+        code,
         version,
         name: input.name,
         description: input.description ?? null,
@@ -309,11 +343,17 @@ export const platformPlansService = {
       }
     }
 
+    let derivedCode: string | undefined;
     await prisma.$transaction(async (tx) => {
+      if (input.name !== undefined && input.name !== plan.name && plan.code !== "internal") {
+        derivedCode = await uniquePlanCode(tx, planCodeBase(input.name), planId);
+        if (derivedCode !== plan.code && !changed.includes("code")) changed.push("code");
+      }
       await tx.plan.update({
         where: { id: planId },
         data: {
           name: input.name,
+          code: derivedCode,
           description: input.description,
           isPublic: input.isPublic,
           sortOrder: input.sortOrder,
@@ -357,7 +397,7 @@ export const platformPlansService = {
       targetType: "plan",
       targetId: planId,
       metadata: {
-        code: plan.code,
+        code: derivedCode ?? plan.code,
         version: plan.version,
         status: plan.status,
         changed,

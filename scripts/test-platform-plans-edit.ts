@@ -91,11 +91,27 @@ async function main() {
   // ── Create + publish a probe plan, assign to a probe org ──────────
   const code = `edit-probe-${runId}`;
   const created = await request("POST", "/api/admin/plans", cookie, {
-    code,
-    name: "Edit Probe",
+    code: "client-sent-code-ignored",
+    name: `Edit Probe ${runId}`,
   });
   const planId = created.json?.plan?.id as string;
-  check("create draft plan → 201", created.status === 201 && Boolean(planId));
+  check(
+    "create draft plan → 201, code derived from name, client code ignored",
+    created.status === 201 && Boolean(planId) && created.json?.plan?.code === code,
+    `got ${created.status} code=${created.json?.plan?.code}`,
+  );
+  // Duplicate name (no clone) dedupes code with -2 suffix.
+  const duplicate = await request("POST", "/api/admin/plans", cookie, {
+    name: `Edit Probe ${runId}`,
+  });
+  check(
+    "duplicate plan name → code deduped -2",
+    duplicate.status === 201 && duplicate.json?.plan?.code === `${code}-2`,
+    `got ${duplicate.status} code=${duplicate.json?.plan?.code}`,
+  );
+  if (duplicate.json?.plan?.id) {
+    await request("DELETE", `/api/admin/plans/${duplicate.json.plan.id}`, cookie);
+  }
   await request("PATCH", `/api/admin/plans/${planId}`, cookie, {
     prices: [
       { interval: "YEAR", amount: 10000 },
@@ -132,6 +148,12 @@ async function main() {
     entitlements: { "members.max": 5, "webhooks.enabled": true },
   });
   check("edit published plan → 200", edited.status === 200, `got ${edited.status}`);
+  const renamedRow = await prisma.plan.findUnique({ where: { id: planId } });
+  check(
+    "rename derives new code from name",
+    Boolean(renamedRow?.code.startsWith("edit-probe-renamed")),
+    `code=${renamedRow?.code}`,
+  );
 
   const usage = await request("GET", "/api/admin/usage?pageSize=100", cookie);
   const rows: any[] = usage.json?.items ?? [];
@@ -187,10 +209,8 @@ async function main() {
   check("unarchive → PUBLISHED", unarchived.json?.plan?.status === "PUBLISHED");
 
   // ── Delete zero-history plan → hard delete ─────────────────────────
-  const tempCode = `edit-temp-${runId}`;
   const temp = await request("POST", "/api/admin/plans", cookie, {
-    code: tempCode,
-    name: "Temp Plan",
+    name: `Temp Plan ${runId}`,
   });
   const tempId = temp.json?.plan?.id as string;
   const tempDeleted = await request("DELETE", `/api/admin/plans/${tempId}`, cookie);
