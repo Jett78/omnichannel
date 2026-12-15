@@ -31,9 +31,7 @@ function getTransporter(): Transporter {
     host: env.SMTP_HOST,
     port,
     secure,
-    ...(env.SMTP_USER
-      ? { auth: { user: env.SMTP_USER, pass: env.SMTP_PASS ?? "" } }
-      : {}),
+    ...(env.SMTP_USER ? { auth: { user: env.SMTP_USER, pass: env.SMTP_PASS ?? "" } } : {}),
   });
   return transporter;
 }
@@ -127,10 +125,7 @@ export async function sendSetPasswordEmail(to: string, url: string, name: string
   });
 }
 
-export type SubscriptionLifecycleNotice =
-  | "past_due"
-  | "read_only"
-  | "suspended";
+export type SubscriptionLifecycleNotice = "past_due" | "read_only" | "suspended";
 
 /**
  * Subscription lifecycle warning (Phase D) — sent to workspace
@@ -152,8 +147,8 @@ export async function sendSubscriptionLifecycleEmail(
     : null;
   const copy: Record<SubscriptionLifecycleNotice, { subject: string; text: string }> = {
     past_due: {
-      subject: "Your Unified Inbox payment is overdue",
-      text: `Payment for ${organizationName} is overdue. Your account keeps full access during the grace period${graceDate ? ` until ${graceDate}` : ""} — contact Nepal Tech to renew before access becomes read-only.`,
+      subject: "Your Unified Inbox plan has expired",
+      text: `The plan for ${organizationName} has expired. Your account keeps full access during the grace period${graceDate ? ` until ${graceDate}` : ""} — contact Nepal Tech to renew before access becomes read-only.`,
     },
     read_only: {
       subject: "Your Unified Inbox account is now read-only",
@@ -181,142 +176,6 @@ export async function sendInvitationEmail(
   });
 }
 
-// ─── Billing (Phase E, manual-first) ──────────────────────────────────────
-
-function npr(amount: number): string {
-  return `Rs ${amount.toLocaleString("en-IN")}`;
-}
-
-function dateText(date: Date | null): string | null {
-  return date
-    ? date.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })
-    : null;
-}
-
-/** Invoice issued (or re-sent) — to organization workspace OWNERs. */
-export async function sendInvoiceEmail(
-  to: string,
-  input: {
-    organizationName: string;
-    invoiceNumber: string;
-    total: number;
-    dueAt: Date | null;
-    url: string | null;
-  },
-): Promise<void> {
-  const due = dateText(input.dueAt);
-  await sendMail({
-    to,
-    subject: `Invoice ${input.invoiceNumber} — Unified Inbox`,
-    url: input.url ?? undefined,
-    buttonLabel: input.url ? "View invoice" : undefined,
-    text: `Invoice ${input.invoiceNumber} for ${input.organizationName} totals ${npr(input.total)}${due ? `, due ${due}` : ""}. Payment is by bank transfer or cash — contact Nepal Tech for payment details, and quote the invoice number with your payment.`,
-  });
-}
-
-/** Overdue invoice reminder (dunning, throttled by the lifecycle sweep). */
-export async function sendInvoiceReminderEmail(
-  to: string,
-  input: {
-    organizationName: string;
-    invoiceNumber: string;
-    total: number;
-    dueAt: Date | null;
-    url: string | null;
-  },
-): Promise<void> {
-  const due = dateText(input.dueAt);
-  await sendMail({
-    to,
-    subject: `Reminder: invoice ${input.invoiceNumber} is overdue — Unified Inbox`,
-    url: input.url ?? undefined,
-    buttonLabel: input.url ? "View invoice" : undefined,
-    text: `Invoice ${input.invoiceNumber} for ${input.organizationName} (${npr(input.total)})${due ? ` was due ${due}` : " is overdue"} and is still unpaid. Please arrange payment with Nepal Tech and quote the invoice number — unpaid subscriptions move to read-only after the grace period.`,
-  });
-}
-
-/** Payment received confirmation — to organization workspace OWNERs. */
-export async function sendPaymentReceivedEmail(
-  to: string,
-  input: {
-    organizationName: string;
-    amount: number;
-    invoiceNumber: string | null;
-    periodEnd: Date | null;
-  },
-): Promise<void> {
-  const until = dateText(input.periodEnd);
-  await sendMail({
-    to,
-    subject: "Payment received — Unified Inbox",
-    text: `Nepal Tech has recorded a payment of ${npr(input.amount)} for ${input.organizationName}${input.invoiceNumber ? ` against invoice ${input.invoiceNumber}` : ""}. Thank you.${until ? ` Your subscription now runs until ${until}.` : ""}`,
-  });
-}
-
-/** New customer upgrade request — to platform superadmins. */
-export async function sendBillingRequestEmail(
-  to: string,
-  input: {
-    organizationName: string;
-    requestedPlanName: string;
-    billingInterval: string;
-    requestedByEmail: string;
-    url: string;
-  },
-): Promise<void> {
-  await sendMail({
-    to,
-    subject: `Upgrade request: ${input.organizationName} → ${input.requestedPlanName}`,
-    url: input.url,
-    buttonLabel: "Review in admin console",
-    text: `${input.organizationName} requested the ${input.requestedPlanName} plan (${input.billingInterval === "YEAR" ? "yearly" : "monthly"} billing), submitted by ${input.requestedByEmail}. Approve it in the admin console to generate their invoice.`,
-  });
-}
-
-/** Upgrade request decision — to organization workspace OWNERs. */
-export async function sendBillingRequestDecisionEmail(
-  to: string,
-  input: {
-    organizationName: string;
-    requestedPlanName: string;
-    approved: boolean;
-    invoiceNumber: string | null;
-    reviewNote: string | null;
-    url: string | null;
-  },
-): Promise<void> {
-  await sendMail({
-    to,
-    subject: input.approved
-      ? `Your ${input.requestedPlanName} upgrade is approved — Unified Inbox`
-      : `About your ${input.requestedPlanName} upgrade request — Unified Inbox`,
-    url: input.url ?? undefined,
-    buttonLabel: input.url ? "View invoice" : undefined,
-    text: input.approved
-      ? `Nepal Tech approved the ${input.requestedPlanName} plan for ${input.organizationName}${input.invoiceNumber ? ` and issued invoice ${input.invoiceNumber}` : ""}. The new plan activates as soon as payment is recorded.${input.reviewNote ? ` Note: ${input.reviewNote}` : ""}`
-      : `Nepal Tech could not approve the ${input.requestedPlanName} plan request for ${input.organizationName} right now.${input.reviewNote ? ` Note: ${input.reviewNote}` : ""} Contact Nepal Tech to discuss options.`,
-  });
-}
-
-/** Scheduled plan change took effect (lifecycle sweep) — to OWNERs. */
-export async function sendPlanChangedEmail(
-  to: string,
-  input: {
-    organizationName: string;
-    planName: string;
-    invoiceNumber: string | null;
-    url: string | null;
-  },
-): Promise<void> {
-  await sendMail({
-    to,
-    subject: `Your plan is now ${input.planName} — Unified Inbox`,
-    url: input.url ?? undefined,
-    buttonLabel: input.url ? "View invoice" : undefined,
-    text: `The scheduled plan change for ${input.organizationName} has taken effect: you are now on the ${input.planName} plan.${input.invoiceNumber ? ` Invoice ${input.invoiceNumber} covers the new period — please arrange payment with Nepal Tech.` : ""}`,
-  });
-}
-
 /**
  * Platform-admin grant/revoke notice (admin console). Sent to the
  * affected user after the change; failure never blocks the action —
@@ -332,7 +191,7 @@ export async function sendPlatformAdminChangedEmail(
       subject: "You are now a platform admin — Unified Inbox",
       url: input.adminUrl,
       buttonLabel: "Open admin console",
-      text: `Hi ${input.name}, ${input.grantedByName ? `${input.grantedByName} has` : "Nepal Tech has"} made you a platform admin for Unified Inbox. You now have full access to the admin console — every customer organization, workspace, subscription, and invoice. Sign in with this email address and open the admin console below. If you weren't expecting this, contact Nepal Tech.`,
+      text: `Hi ${input.name}, ${input.grantedByName ? `${input.grantedByName} has` : "Nepal Tech has"} made you a platform admin for Unified Inbox. You now have full access to the admin console — every customer organization, workspace, and subscription. Sign in with this email address and open the admin console below. If you weren't expecting this, contact Nepal Tech.`,
     });
     return;
   }

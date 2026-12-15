@@ -11,7 +11,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { overviewOptions } from "@/features/admin/admin-queries";
 import { AdminCardsSkeleton } from "@/features/admin/admin-skeletons";
 import { GrowthChart, MessageTrendChart, ProviderDonut } from "@/features/admin/overview-charts";
-import { formatNpr } from "@/features/admin/plan-format";
 import type { PlatformAnalytics } from "@/services/platform-analytics.service";
 
 interface AdminOverviewData {
@@ -151,20 +150,6 @@ export function OverviewManager() {
       cta: "Open Subscriptions",
     });
   }
-  if (a.pendingBillingRequests > 0) {
-    attention.push({
-      text: `${a.pendingBillingRequests} upgrade request${a.pendingBillingRequests === 1 ? "" : "s"} waiting for review`,
-      href: "/admin/billing",
-      cta: "Open Billing",
-    });
-  }
-  if (a.overdueInvoices > 0) {
-    attention.push({
-      text: `${a.overdueInvoices} open invoice${a.overdueInvoices === 1 ? " is" : "s are"} overdue`,
-      href: "/admin/billing",
-      cta: "Open Billing",
-    });
-  }
   if (a.invitationsExpiringSoon > 0) {
     attention.push({
       text: `${a.invitationsExpiringSoon} pending invitation${a.invitationsExpiringSoon === 1 ? "" : "s"} expire within 48 hours`,
@@ -174,16 +159,6 @@ export function OverviewManager() {
   }
 
   const businessStats = [
-    {
-      label: "Revenue collected",
-      value: formatNpr(analytics.revenueAllTime),
-      hint: `${formatNpr(analytics.revenueThisMonth)} this month`,
-    },
-    {
-      label: "Open invoices",
-      value: formatNpr(analytics.openInvoicesTotal),
-      hint: `${analytics.openInvoicesCount} unpaid invoice${analytics.openInvoicesCount === 1 ? "" : "s"}`,
-    },
     {
       label: "AI actions this month",
       value: analytics.aiActionsThisMonth.toLocaleString("en-US"),

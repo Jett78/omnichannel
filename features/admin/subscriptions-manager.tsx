@@ -17,7 +17,7 @@ import {
   SUBSCRIPTIONS_DEFAULT_PARAMS,
 } from "@/features/admin/admin-queries";
 import { AdminTableSkeleton } from "@/features/admin/admin-skeletons";
-import { adminFetch, formatLimit, formatNpr } from "@/features/admin/plan-format";
+import { adminFetch, formatLimit } from "@/features/admin/plan-format";
 import {
   DEFAULT_PLAN_DURATION,
   PlanDurationFields,
@@ -47,8 +47,6 @@ export interface AdminSubscriptionRow {
     enforcementMode: string;
     currentPeriodEnd: string | null;
     currentPeriodEndLabel: string | null;
-    pendingPlanId: string | null;
-    pendingInterval: string | null;
   } | null;
   overrides: {
     id: string;
@@ -67,8 +65,6 @@ export interface AdminSubscriptionSummaryRow extends AdminSubscriptionRow {
     channels: number;
     channelsLimit: number | boolean | null;
   };
-  openInvoiceCount: number;
-  openInvoiceTotal: number;
 }
 
 export interface PublishedPlanOption {
@@ -77,15 +73,6 @@ export interface PublishedPlanOption {
   version: number;
   name: string;
   prices: { interval: string; amount: number }[];
-}
-
-interface PlanChangeQuote {
-  direction: "upgrade" | "downgrade" | "same";
-  currentPrice: number;
-  newPrice: number;
-  prorationCredit: number;
-  dueNow: number;
-  remainingDays: number;
 }
 
 const selectClass = "border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm";
@@ -113,8 +100,6 @@ export interface AdminSubscriptionSummaryApiRow {
     billingInterval: string;
     enforcementMode: string;
     currentPeriodEnd: string | Date | null;
-    pendingPlanId: string | null;
-    pendingInterval: string | null;
   } | null;
   overrides: {
     id: string;
@@ -125,8 +110,6 @@ export interface AdminSubscriptionSummaryApiRow {
     expiresAt: string | Date | null;
   }[];
   usageSummary: AdminSubscriptionSummaryRow["usageSummary"];
-  openInvoiceCount: number;
-  openInvoiceTotal: number;
 }
 
 function label(value: string | Date | null): string | null {
@@ -155,8 +138,6 @@ export function toSubscriptionSummaryRow(
             ? new Date(row.subscription.currentPeriodEnd).toISOString()
             : null,
           currentPeriodEndLabel: label(row.subscription.currentPeriodEnd),
-          pendingPlanId: row.subscription.pendingPlanId,
-          pendingInterval: row.subscription.pendingInterval,
         }
       : null,
     overrides: row.overrides.map((override) => ({
@@ -168,8 +149,6 @@ export function toSubscriptionSummaryRow(
       expiresAtLabel: label(override.expiresAt),
     })),
     usageSummary: row.usageSummary,
-    openInvoiceCount: row.openInvoiceCount,
-    openInvoiceTotal: row.openInvoiceTotal,
   };
 }
 
@@ -261,8 +240,8 @@ export function SubscriptionsTable() {
           Run lifecycle check
         </Button>
         <p className="text-muted-foreground text-sm">
-          Moves expired periods to past-due, then read-only, then suspended. Also runs daily
-          in the worker.
+          Moves expired periods to past-due, then read-only, then suspended. Also runs daily in the
+          worker.
         </p>
       </div>
       {lifecycleResult ? (
@@ -354,9 +333,8 @@ export function SubscriptionsTable() {
                   <th className="px-3 py-2.5 font-medium">Plan</th>
                   <th className="px-3 py-2.5 font-medium">Status</th>
                   <th className="px-3 py-2.5 font-medium">Enforcement</th>
-                  <th className="px-3 py-2.5 font-medium">Period end</th>
+                  <th className="px-3 py-2.5 font-medium">Expiry</th>
                   <th className="px-3 py-2.5 font-medium">Usage</th>
-                  <th className="px-3 py-2.5 font-medium">Billing</th>
                   <th className="px-3 py-2.5" aria-label="Open" />
                 </tr>
               </thead>
@@ -395,7 +373,6 @@ export function SubscriptionsTable() {
                             {sub.plan.name}
                             <span className="text-muted-foreground block text-xs">
                               {sub.billingInterval === "YEAR" ? "Yearly" : "Monthly"}
-                              {sub.pendingPlanId ? " · change scheduled" : ""}
                             </span>
                           </span>
                         ) : (
@@ -420,15 +397,6 @@ export function SubscriptionsTable() {
                         {usageLabel(row.usageSummary.channels, row.usageSummary.channelsLimit)}{" "}
                         channels
                       </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        {row.openInvoiceCount > 0 ? (
-                          <span className="font-medium text-amber-600 dark:text-amber-400">
-                            {row.openInvoiceCount} open · {formatNpr(row.openInvoiceTotal)}
-                          </span>
-                        ) : (
-                          <span className="text-muted-foreground">No open invoices</span>
-                        )}
-                      </td>
                       <td className="px-3 py-3">
                         <ChevronRight className="text-muted-foreground size-4" />
                       </td>
@@ -437,7 +405,7 @@ export function SubscriptionsTable() {
                 })}
                 {visible.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="text-muted-foreground px-4 py-10 text-center">
+                    <td colSpan={7} className="text-muted-foreground px-4 py-10 text-center">
                       No organizations match this search and filter.
                     </td>
                   </tr>
@@ -472,7 +440,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 const STATUS_HELP: Record<string, string> = {
   ACTIVE: "Paid period is running; everything works.",
-  PAST_DUE: "Expiry passed, inside the 7-day grace period — still fully usable while payment is chased.",
+  PAST_DUE: "Expiry passed, inside the 7-day grace period — still fully usable during grace.",
   READ_ONLY: "Grace ended unpaid: customer can view, but sending/connecting/inviting is blocked.",
   SUSPENDED: "Long unpaid: like read-only, and automations stop too. Inbound is still captured.",
   CANCELLED: "Subscription ended; no plan limits apply from this subscription.",
@@ -530,9 +498,10 @@ function SectionCard({
 
 /**
  * Subscription detail actions for ONE organization, grouped into
- * section cards: Plan (admin switch, no invoice), Status &
- * enforcement, Billing (paid changes with invoice/proration), and
- * Entitlement overrides (the only per-customer adjustment).
+ * section cards: Plan (assign/switch + paid duration), Status,
+ * enforcement & expiry, and Entitlement overrides (the only
+ * per-customer adjustment). No billing — plans are assigned
+ * manually and expiry is extended by hand.
  * HARD is the default for new subscriptions (automatic, like
  * competitors). SHADOW = report only, never blocks (admin override
  * for special cases). SOFT = plan limits/features block. HARD =
@@ -545,7 +514,6 @@ export function SubscriptionDetailManager({
   row: AdminSubscriptionRow;
   publishedPlans: PublishedPlanOption[];
 }) {
-  const router = useRouter();
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
@@ -554,11 +522,6 @@ export function SubscriptionDetailManager({
   >({});
   const [expiryDrafts, setExpiryDrafts] = useState<Record<string, string>>({});
   const [overrideDrafts, setOverrideDrafts] = useState<Record<string, OverrideDraft>>({});
-  const [changeDrafts, setChangeDrafts] = useState<
-    Record<string, { planId: string; billingInterval: string }>
-  >({});
-  const [quotes, setQuotes] = useState<Record<string, PlanChangeQuote>>({});
-  const [billingNotice, setBillingNotice] = useState<string | null>(null);
 
   async function run(action: string, fn: () => Promise<string | null>) {
     setError(null);
@@ -569,7 +532,7 @@ export function SubscriptionDetailManager({
       setError(failure);
       return false;
     }
-    invalidateAdminQueries(queryClient, "subscriptions", "usage", "billing", "overview", "organizations");
+    invalidateAdminQueries(queryClient, "subscriptions", "usage", "overview", "organizations");
     return true;
   }
 
@@ -603,15 +566,10 @@ export function SubscriptionDetailManager({
   const org = row.organization;
   const sub = row.subscription;
   const draft = assignDraft(org.id);
-  const quote = quotes[org.id];
   const overrideDraft = overrideDrafts[org.id] ?? DEFAULT_OVERRIDE_DRAFT;
   const overrideDef = isEntitlementKey(overrideDraft.key)
     ? entitlementDefinition(overrideDraft.key)
     : null;
-  const changeDraft = changeDrafts[org.id] ?? {
-    planId: publishedPlans[0]?.id ?? "",
-    billingInterval: "YEAR",
-  };
 
   function setOverrideDraft(next: Partial<OverrideDraft>) {
     setOverrideDrafts({ ...overrideDrafts, [org.id]: { ...overrideDraft, ...next } });
@@ -640,18 +598,13 @@ export function SubscriptionDetailManager({
         key: overrideDraft.key,
         value,
         reason: overrideDraft.reason,
-        expiresAt: overrideDraft.expiresAt
-          ? new Date(overrideDraft.expiresAt).toISOString()
-          : null,
+        expiresAt: overrideDraft.expiresAt ? new Date(overrideDraft.expiresAt).toISOString() : null,
       }),
     );
   }
 
   return (
     <div className="flex flex-col gap-6">
-      {billingNotice ? (
-        <p className="rounded-lg border px-4 py-3 text-sm">{billingNotice}</p>
-      ) : null}
       {error ? (
         <p className="border-destructive/40 bg-destructive/5 text-destructive rounded-lg border px-4 py-3 text-sm">
           {error}
@@ -659,10 +612,10 @@ export function SubscriptionDetailManager({
       ) : null}
 
       <SectionCard
-        title={sub ? "Plan — admin switch (no invoice)" : "Plan"}
+        title="Plan"
         description={
           sub
-            ? "Switch the plan directly, free of charge — no invoice, no proration. Use Billing below when the customer pays for the change. Paid duration sets the new expiry date from today."
+            ? "Switch the plan directly. Paid duration sets the new expiry date from today; extend the expiry date below when the customer renews."
             : "Assign a published plan — hard enforcement by default (limits block; unpaid accounts lock after the 7-day grace period). Paid duration sets the expiry date from today."
         }
       >
@@ -699,7 +652,7 @@ export function SubscriptionDetailManager({
           </div>
           <div>
             <Button type="submit" disabled={pending === `assign-${org.id}`}>
-              {sub ? "Switch plan (no invoice)" : "Assign plan"}
+              {sub ? "Switch plan" : "Assign plan"}
             </Button>
           </div>
         </form>
@@ -768,9 +721,7 @@ export function SubscriptionDetailManager({
                     : "")
                 }
                 disabled={pending === `expiry-${org.id}`}
-                onChange={(e) =>
-                  setExpiryDrafts({ ...expiryDrafts, [org.id]: e.target.value })
-                }
+                onChange={(e) => setExpiryDrafts({ ...expiryDrafts, [org.id]: e.target.value })}
               />
             </div>
             <Button
@@ -815,185 +766,6 @@ export function SubscriptionDetailManager({
               read-only, then suspended until renewed.
             </li>
           </ul>
-        </SectionCard>
-      ) : null}
-
-      {sub ? (
-        <SectionCard
-          title="Billing — paid changes (invoice / proration)"
-          description="Money path: renewal invoices and paid plan changes. Upgrades invoice immediately and apply on payment (unused time on the old plan is credited); downgrades apply at period end with nothing due now."
-        >
-          {sub.pendingPlanId ? (
-            <p className="bg-muted/40 mb-4 rounded-lg px-4 py-3 text-sm">
-              Scheduled change:{" "}
-              <span className="font-medium">
-                {publishedPlans.find((plan) => plan.id === sub.pendingPlanId)?.name ??
-                  "another plan"}
-              </span>{" "}
-              ({sub.pendingInterval === "MONTH" ? "monthly" : "yearly"}) applies at period end.
-              <Button
-                variant="ghost"
-                size="sm"
-                className="ml-2"
-                disabled={pending === `cancel-scheduled-${org.id}`}
-                onClick={() =>
-                  run(`cancel-scheduled-${org.id}`, () =>
-                    adminFetch("/api/admin/billing/plan-change/cancel-scheduled", "POST", {
-                      subscriptionId: sub.id,
-                    }),
-                  )
-                }
-              >
-                Cancel scheduled change
-              </Button>
-            </p>
-          ) : null}
-
-          <div className="grid gap-6 lg:grid-cols-[1fr_2fr]">
-            <div>
-              <h4 className="text-sm font-semibold">Renewal invoice</h4>
-              <p className="text-muted-foreground mt-1 text-xs">
-                Creates an invoice for the next period at the current plan price. Paying it
-                extends the expiry date.
-              </p>
-              <Button
-                variant="outline"
-                className="mt-3"
-                disabled={pending === `renewal-${org.id}`}
-                onClick={async () => {
-                  const ok = await run(`renewal-${org.id}`, () =>
-                    adminFetch("/api/admin/billing/invoices/generate-renewal", "POST", {
-                      subscriptionId: sub.id,
-                    }),
-                  );
-                  if (ok) router.push("/admin/billing");
-                }}
-              >
-                Generate renewal invoice
-              </Button>
-            </div>
-
-            <div>
-              <h4 className="text-sm font-semibold">Paid plan change</h4>
-              <p className="text-muted-foreground mt-1 text-xs">
-                Quote first to see the proration, then create the invoice or schedule the
-                downgrade.
-              </p>
-              <div className="mt-3 grid items-end gap-3 sm:grid-cols-[1fr_10rem_auto]">
-                <div>
-                  <Label htmlFor={`change-plan-${org.id}`}>Change to plan</Label>
-                  <select
-                    id={`change-plan-${org.id}`}
-                    className={selectClass}
-                    value={changeDraft.planId}
-                    onChange={(e) =>
-                      setChangeDrafts({
-                        ...changeDrafts,
-                        [org.id]: { ...changeDraft, planId: e.target.value },
-                      })
-                    }
-                  >
-                    {publishedPlans.map((plan) => (
-                      <option key={plan.id} value={plan.id}>
-                        {plan.name} —{" "}
-                        {formatNpr(
-                          plan.prices.find((price) => price.interval === "MONTH")?.amount ?? 0,
-                        )}
-                        /mo ·{" "}
-                        {formatNpr(
-                          plan.prices.find((price) => price.interval === "YEAR")?.amount ?? 0,
-                        )}
-                        /yr
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <Label htmlFor={`change-interval-${org.id}`}>Interval</Label>
-                  <select
-                    id={`change-interval-${org.id}`}
-                    className={selectClass}
-                    value={changeDraft.billingInterval}
-                    onChange={(e) =>
-                      setChangeDrafts({
-                        ...changeDrafts,
-                        [org.id]: { ...changeDraft, billingInterval: e.target.value },
-                      })
-                    }
-                  >
-                    <option value="YEAR">Yearly</option>
-                    <option value="MONTH">Monthly</option>
-                  </select>
-                </div>
-                <Button
-                  variant="outline"
-                  disabled={pending === `quote-${org.id}`}
-                  onClick={async () => {
-                    setError(null);
-                    setPending(`quote-${org.id}`);
-                    const res = await fetch("/api/admin/billing/quote", {
-                      method: "POST",
-                      headers: { "content-type": "application/json" },
-                      body: JSON.stringify({
-                        subscriptionId: sub.id,
-                        planId: changeDraft.planId,
-                        billingInterval: changeDraft.billingInterval,
-                      }),
-                    });
-                    const json = (await res.json().catch(() => null)) as {
-                      quote?: PlanChangeQuote;
-                      error?: { message?: string };
-                    } | null;
-                    setPending(null);
-                    if (!res.ok || !json?.quote) {
-                      setError(json?.error?.message ?? "Quote failed");
-                      return;
-                    }
-                    setQuotes({ ...quotes, [org.id]: json.quote });
-                  }}
-                >
-                  Quote plan change
-                </Button>
-              </div>
-              {quote ? (
-                <div className="bg-muted/40 mt-4 flex flex-wrap items-center gap-3 rounded-lg px-4 py-3 text-sm">
-                  <span>
-                    {quote.direction === "same"
-                      ? "Already on this plan and interval."
-                      : quote.direction === "downgrade"
-                        ? `Downgrade: ${formatNpr(quote.currentPrice)} → ${formatNpr(quote.newPrice)}. Nothing due now; applies at period end.`
-                        : `Upgrade: ${formatNpr(quote.newPrice)} − ${formatNpr(quote.prorationCredit)} proration credit (${quote.remainingDays} days left) = ${formatNpr(quote.dueNow)} due now.`}
-                  </span>
-                  {quote.direction !== "same" ? (
-                    <Button
-                      disabled={pending === `plan-change-${org.id}`}
-                      onClick={async () => {
-                        const ok = await run(`plan-change-${org.id}`, () =>
-                          adminFetch("/api/admin/billing/plan-change", "POST", {
-                            subscriptionId: sub.id,
-                            planId: changeDraft.planId,
-                            billingInterval: changeDraft.billingInterval,
-                          }),
-                        );
-                        if (ok) {
-                          setBillingNotice(
-                            quote.direction === "downgrade"
-                              ? "Downgrade scheduled at period end."
-                              : "Upgrade invoice created — see Billing.",
-                          );
-                          setQuotes({ ...quotes, [org.id]: undefined as never });
-                        }
-                      }}
-                    >
-                      {quote.direction === "downgrade"
-                        ? "Schedule downgrade"
-                        : "Create upgrade invoice"}
-                    </Button>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          </div>
         </SectionCard>
       ) : null}
 

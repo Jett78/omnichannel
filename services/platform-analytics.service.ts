@@ -18,11 +18,10 @@ import type { Provider, SubscriptionStatus } from "@/generated/prisma/client";
  *   uses Kathmandu so "today" matches the operators' day.
  * - "Current subscription" = newest non-CANCELLED row per
  *   organization (same rule as lib/entitlements.ts).
- * - Revenue = SUCCEEDED payments only, by paidAt.
  * - Soft-deleted organizations are excluded from current-state
  *   metrics (organization count, plan/status breakdown, top
- *   organizations, open/overdue invoices, attention counts).
- *   Historical activity (message trend, growth, revenue, AI usage)
+ *   organizations, attention counts).
+ *   Historical activity (message trend, growth, AI usage)
  *   still includes them — it happened; deleting a customer does not
  *   rewrite platform history.
  */
@@ -53,10 +52,6 @@ export interface PlatformAnalytics {
   organizationsByPlan: Array<{ planName: string; organizations: number }>;
   organizationsWithoutPlan: number;
   subscriptionsByStatus: Array<{ status: SubscriptionStatus; count: number }>;
-  revenueAllTime: number;
-  revenueThisMonth: number;
-  openInvoicesTotal: number;
-  openInvoicesCount: number;
   aiActionsThisMonth: number;
   aiTokensThisMonth: number;
   topOrganizations: Array<{
@@ -70,9 +65,7 @@ export interface PlatformAnalytics {
     pastDue: number;
     readOnly: number;
     suspended: number;
-    pendingBillingRequests: number;
     invitationsExpiringSoon: number;
-    overdueInvoices: number;
   };
 }
 
@@ -133,14 +126,9 @@ export const platformAnalyticsService = {
       growthRows,
       currentSubscriptions,
       organizationCount,
-      revenueAll,
-      revenueMonth,
-      openInvoices,
-      overdueInvoices,
       aiMonth,
       topOrganizations,
       errorChannels,
-      pendingBillingRequests,
       invitationsExpiringSoon,
     ] = await Promise.all([
       // Message volume per Kathmandu day, last 14 days.
@@ -194,22 +182,6 @@ export const platformAnalyticsService = {
         WHERE s.status <> 'CANCELLED' AND o."deletedAt" IS NULL
         ORDER BY s."organizationId", s."createdAt" DESC, s.id DESC`,
       prisma.organization.count({ where: { deletedAt: null } }),
-      prisma.payment.aggregate({
-        where: { status: "SUCCEEDED" },
-        _sum: { amount: true },
-      }),
-      prisma.payment.aggregate({
-        where: { status: "SUCCEEDED", paidAt: { gte: monthStart } },
-        _sum: { amount: true },
-      }),
-      prisma.invoice.aggregate({
-        where: { status: "OPEN", organization: { deletedAt: null } },
-        _sum: { total: true },
-        _count: true,
-      }),
-      prisma.invoice.count({
-        where: { status: "OPEN", dueAt: { lt: now }, organization: { deletedAt: null } },
-      }),
       prisma.aiUsageLog.aggregate({
         where: { createdAt: { gte: monthStart } },
         _count: true,
@@ -250,9 +222,6 @@ export const platformAnalyticsService = {
       prisma.channel.count({
         where: { status: "ERROR", workspace: { organization: { deletedAt: null } } },
       }),
-      prisma.billingRequest.count({
-        where: { status: "PENDING", organization: { deletedAt: null } },
-      }),
       prisma.invitation.count({
         where: {
           status: "PENDING",
@@ -288,12 +257,7 @@ export const platformAnalyticsService = {
       planCounts.set(sub.planName, (planCounts.get(sub.planName) ?? 0) + 1);
       statusCounts.set(sub.status, (statusCounts.get(sub.status) ?? 0) + 1);
     }
-    const statusOrder: SubscriptionStatus[] = [
-      "ACTIVE",
-      "PAST_DUE",
-      "READ_ONLY",
-      "SUSPENDED",
-    ];
+    const statusOrder: SubscriptionStatus[] = ["ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED"];
 
     return {
       messageTrend,
@@ -303,29 +267,19 @@ export const platformAnalyticsService = {
       organizationsByPlan: [...planCounts.entries()]
         .map(([planName, organizations]) => ({ planName, organizations }))
         .sort((a, b) => b.organizations - a.organizations),
-      organizationsWithoutPlan: Math.max(
-        0,
-        organizationCount - currentSubscriptions.length,
-      ),
+      organizationsWithoutPlan: Math.max(0, organizationCount - currentSubscriptions.length),
       subscriptionsByStatus: statusOrder
         .filter((status) => (statusCounts.get(status) ?? 0) > 0)
         .map((status) => ({ status, count: statusCounts.get(status) ?? 0 })),
-      revenueAllTime: revenueAll._sum.amount ?? 0,
-      revenueThisMonth: revenueMonth._sum.amount ?? 0,
-      openInvoicesTotal: openInvoices._sum.total ?? 0,
-      openInvoicesCount: openInvoices._count,
       aiActionsThisMonth: aiMonth._count,
-      aiTokensThisMonth:
-        (aiMonth._sum.inputTokens ?? 0) + (aiMonth._sum.outputTokens ?? 0),
+      aiTokensThisMonth: (aiMonth._sum.inputTokens ?? 0) + (aiMonth._sum.outputTokens ?? 0),
       topOrganizations,
       attention: {
         errorChannels,
         pastDue: statusCounts.get("PAST_DUE") ?? 0,
         readOnly: statusCounts.get("READ_ONLY") ?? 0,
         suspended: statusCounts.get("SUSPENDED") ?? 0,
-        pendingBillingRequests,
         invitationsExpiringSoon,
-        overdueInvoices,
       },
     };
   },

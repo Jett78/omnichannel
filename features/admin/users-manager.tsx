@@ -409,7 +409,7 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
               : ` (${platformAdmins.length})`}
           </h3>
           <p className="text-muted-foreground mt-0.5 text-xs">
-            Full access to every customer, subscription, and invoice in this console.
+            Full access to every customer and subscription in this console.
           </p>
         </div>
         {platformAdminsQuery.isPending ? (
@@ -676,9 +676,8 @@ export function UsersManager({ currentAdminId }: { currentAdminId: string }) {
               {adminTarget?.action === "grant" ? (
                 <>
                   {adminTarget.user.name} ({adminTarget.user.email}) will get full access to this
-                  admin console — every customer organization, workspace, subscription, and invoice,
-                  including billing and deletion actions. Only grant this to someone you fully
-                  trust.
+                  admin console — every customer organization, workspace, and subscription,
+                  including deletion actions. Only grant this to someone you fully trust.
                 </>
               ) : (
                 <>

@@ -1,9 +1,5 @@
-import {
-  sendSubscriptionLifecycleEmail,
-  type SubscriptionLifecycleNotice,
-} from "@/lib/mail";
+import { sendSubscriptionLifecycleEmail, type SubscriptionLifecycleNotice } from "@/lib/mail";
 import { prisma } from "@/lib/prisma";
-import { runBillingSweep } from "@/services/billing.service";
 
 /**
  * Subscription lifecycle sweep (Phase D).
@@ -17,7 +13,7 @@ import { runBillingSweep } from "@/services/billing.service";
  *
  * Status restrictions only bite in HARD enforcement mode (see
  * lib/entitlement-enforcement.ts); the sweep itself is mode-blind —
- * status is a billing fact, enforcement decides its consequences.
+ * status is a subscription fact, enforcement decides its consequences.
  *
  * Every transition is audit-logged (actorEmail system:lifecycle) and
  * emails the organization's workspace OWNERs once, at transition
@@ -131,15 +127,7 @@ async function transition(
 
 export async function runLifecycleSweep(
   now: Date = new Date(),
-): Promise<{
-  transitions: LifecycleTransition[];
-  planChanges: { organizationId: string; organizationName: string; toPlan: string }[];
-  reminders: number;
-}> {
-  // Phase E billing first: a scheduled downgrade whose period ended
-  // switches plan (with a renewal invoice) instead of going
-  // PAST_DUE on the old plan; overdue invoices get dunning reminders.
-  const billing = await runBillingSweep(now);
+): Promise<{ transitions: LifecycleTransition[] }> {
   const candidates = await prisma.subscription.findMany({
     where: {
       status: { in: ["ACTIVE", "PAST_DUE", "READ_ONLY"] },
@@ -172,11 +160,7 @@ export async function runLifecycleSweep(
     });
     if (newest?.id !== sub.id) continue;
 
-    if (
-      sub.status === "ACTIVE" &&
-      sub.currentPeriodEnd &&
-      sub.currentPeriodEnd < now
-    ) {
+    if (sub.status === "ACTIVE" && sub.currentPeriodEnd && sub.currentPeriodEnd < now) {
       const graceEndsAt = new Date(sub.currentPeriodEnd.getTime() + GRACE_DAYS * DAY_MS);
       await transition(sub, "PAST_DUE", now, graceEndsAt, "past_due", transitions);
     }
@@ -187,15 +171,7 @@ export async function runLifecycleSweep(
       const graceEndsAt =
         sub.graceEndsAt ?? new Date(sub.statusChangedAt.getTime() + GRACE_DAYS * DAY_MS);
       if (graceEndsAt < now) {
-        await transition(
-          sub,
-          "READ_ONLY",
-          now,
-          graceEndsAt,
-          "read_only",
-          transitions,
-          graceEndsAt,
-        );
+        await transition(sub, "READ_ONLY", now, graceEndsAt, "read_only", transitions, graceEndsAt);
       }
     }
 
@@ -207,5 +183,5 @@ export async function runLifecycleSweep(
     }
   }
 
-  return { transitions, planChanges: billing.planChanges, reminders: billing.reminders };
+  return { transitions };
 }

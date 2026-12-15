@@ -7,7 +7,7 @@ import { platformPlansService } from "@/services/platform-plans.service";
 
 /**
  * Edit a plan in place (any status): entitlement changes apply to
- * current subscribers immediately, price changes from next invoice.
+ * current subscribers immediately.
  */
 export async function PATCH(request: Request, { params }: { params: Promise<{ planId: string }> }) {
   try {

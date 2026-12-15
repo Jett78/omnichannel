@@ -155,7 +155,7 @@ function DeletedOrganizationsList({
       <h3 className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm font-semibold">
         <Trash2 className="size-4" /> Deleted organizations
         <span className="text-xs font-normal">
-          — access cut, data and billing history kept; restore brings everything back
+          — access cut, data kept; restore brings everything back
         </span>
       </h3>
       <ul className="bg-card divide-y overflow-hidden rounded-2xl border">
@@ -554,9 +554,7 @@ export function OrganizationsManager() {
               id="onboard-plan"
               className="border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm"
               value={onboardPlan.planId}
-              onChange={(e) =>
-                setOnboardPlan((prev) => ({ ...prev, planId: e.target.value }))
-              }
+              onChange={(e) => setOnboardPlan((prev) => ({ ...prev, planId: e.target.value }))}
             >
               <option value="">No plan — assign later</option>
               {publishedPlans.map((plan) => (
@@ -571,9 +569,7 @@ export function OrganizationsManager() {
               <PlanDurationFields
                 idPrefix="onboard"
                 value={onboardPlan.duration}
-                onChange={(duration) =>
-                  setOnboardPlan((prev) => ({ ...prev, duration }))
-                }
+                onChange={(duration) => setOnboardPlan((prev) => ({ ...prev, duration }))}
               />
             </div>
           ) : (
@@ -650,41 +646,35 @@ export function OrganizationsManager() {
             role="group"
             aria-label="Filter by status"
           >
-            {[
-              "ALL",
-              "ACTIVE",
-              "PAST_DUE",
-              "READ_ONLY",
-              "SUSPENDED",
-              "NO_PLAN",
-              "DELETED",
-            ].map((value) => (
-              <button
-                key={value}
-                type="button"
-                onClick={() => {
-                  setStatusFilter(value);
-                  setPage(1);
-                }}
-                className={
-                  value === "DELETED"
-                    ? statusFilter === value
-                      ? "rounded-full bg-red-600 px-3 py-1 text-xs font-medium text-white"
-                      : "bg-card rounded-full border border-red-200 px-3 py-1 text-xs font-medium text-red-600 hover:text-red-700 dark:border-red-500/30 dark:text-red-400 dark:hover:text-red-300"
-                    : statusFilter === value
-                      ? "bg-indigo-600 rounded-full px-3 py-1 text-xs font-medium text-white"
-                      : "bg-card text-muted-foreground hover:text-foreground rounded-full border px-3 py-1 text-xs font-medium"
-                }
-              >
-                {value === "ALL"
-                  ? "All"
-                  : value === "NO_PLAN"
-                    ? "No plan"
-                    : value === "DELETED"
-                      ? "Deleted"
-                      : value.replace("_", " ")}
-              </button>
-            ))}
+            {["ALL", "ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "NO_PLAN", "DELETED"].map(
+              (value) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter(value);
+                    setPage(1);
+                  }}
+                  className={
+                    value === "DELETED"
+                      ? statusFilter === value
+                        ? "rounded-full bg-red-600 px-3 py-1 text-xs font-medium text-white"
+                        : "bg-card rounded-full border border-red-200 px-3 py-1 text-xs font-medium text-red-600 hover:text-red-700 dark:border-red-500/30 dark:text-red-400 dark:hover:text-red-300"
+                      : statusFilter === value
+                        ? "bg-indigo-600 rounded-full px-3 py-1 text-xs font-medium text-white"
+                        : "bg-card text-muted-foreground hover:text-foreground rounded-full border px-3 py-1 text-xs font-medium"
+                  }
+                >
+                  {value === "ALL"
+                    ? "All"
+                    : value === "NO_PLAN"
+                      ? "No plan"
+                      : value === "DELETED"
+                        ? "Deleted"
+                        : value.replace("_", " ")}
+                </button>
+              ),
+            )}
             <span className="text-muted-foreground ml-auto text-xs tabular-nums">
               {list.loading
                 ? "Loading…"
@@ -1027,8 +1017,8 @@ export function OrganizationsManager() {
               This is a soft delete. Members immediately lose access to its{" "}
               {deleteTarget?.workspaceCount} workspace
               {deleteTarget?.workspaceCount === 1 ? "" : "s"}, its channels stop processing and
-              sending messages, and billing reminders stop. All data and billing history are kept,
-              and you can restore the organization later from the Deleted filter above.
+              sending messages. All data is kept, and you can restore the organization later from
+              the Deleted filter above.
               {deleteTarget?.currentAdminIsMember
                 ? " You are a member of this organization, so you will lose that workspace access too (the admin console is unaffected)."
                 : ""}
@@ -1102,9 +1092,9 @@ export function OrganizationsManager() {
               {purgeTarget?.workspaceCount === 1 ? "" : "s"}, {purgeTarget?.channelCount} channel
               {purgeTarget?.channelCount === 1 ? "" : "s"}, {purgeTarget?.conversationCount}{" "}
               conversation
-              {purgeTarget?.conversationCount === 1 ? "" : "s"} and messages, subscriptions,
-              invoices and payments are permanently removed from this platform. User accounts remain
-              — only their membership in these workspaces goes.
+              {purgeTarget?.conversationCount === 1 ? "" : "s"} and messages, and subscriptions are
+              permanently removed from this platform. User accounts remain — only their membership
+              in these workspaces goes.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <form

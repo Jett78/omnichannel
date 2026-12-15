@@ -129,7 +129,6 @@ async function verifyAdminPassword(
   adminPasswordFailures.delete(admin.id);
 }
 
-
 /** Fields the admin Users tables need — shared by admins + page. */
 const adminUserSelect = {
   id: true,
@@ -449,7 +448,7 @@ export const platformProvisioningService = {
   },
 
   /**
-   * Organization-picker search (billing create-invoice): at most
+   * Organization-picker search: at most
    * `limit` (default/cap 10) alive organizations by name/slug, plus
    * the full match total for the "keep typing" hint.
    */
@@ -494,11 +493,11 @@ export const platformProvisioningService = {
   },
 
   /**
-   * Soft-delete an organization (password-confirmed). Data and
-   * billing history are kept; access is cut everywhere deletedAt is
-   * checked (workspace membership, active workspace, enforcement,
-   * webhook/gmail/widget inbound, automation, outbound delivery,
-   * lifecycle/dunning sweeps, admin lists/analytics). Restorable via
+   * Soft-delete an organization (password-confirmed). Data is
+   * kept; access is cut everywhere deletedAt is checked (workspace
+   * membership, active workspace, enforcement, webhook/gmail/widget
+   * inbound, automation, outbound delivery, lifecycle sweep, admin
+   * lists/analytics). Restorable via
    * restoreOrganization.
    *
    * The password is the acting admin's OWN account password, verified
@@ -585,11 +584,10 @@ export const platformProvisioningService = {
    *
    * FK-safe order in one transaction, every delete scoped to this
    * organization, deletedAt re-checked inside the transaction:
-   * Payment → Invoice (line items cascade) → Subscription (add-ons
-   * cascade) → Workspace (members, channels, conversations,
+   * Subscription → Workspace (members, channels, conversations,
    * messages, teams, KB, automation, webhooks all cascade from
-   * Workspace) → Organization (entitlement overrides and billing
-   * requests cascade). User accounts remain — only their memberships
+   * Workspace) → Organization (entitlement overrides cascade).
+   * User accounts remain — only their memberships
    * in these workspaces go. The PlatformAuditLog row survives: it
    * has no organization FK.
    *
@@ -640,12 +638,6 @@ export const platformProvisioningService = {
           409,
         );
       }
-      const payments = await tx.payment.deleteMany({
-        where: { organizationId: organization.id },
-      });
-      const invoices = await tx.invoice.deleteMany({
-        where: { organizationId: organization.id },
-      });
       const subscriptions = await tx.subscription.deleteMany({
         where: { organizationId: organization.id },
       });
@@ -654,8 +646,6 @@ export const platformProvisioningService = {
       });
       await tx.organization.delete({ where: { id: organization.id } });
       return {
-        payments: payments.count,
-        invoices: invoices.count,
         subscriptions: subscriptions.count,
         workspaces: workspaces.count,
       };
@@ -1265,8 +1255,8 @@ export const platformProvisioningService = {
    * never the sole OWNER of a workspace (transfer ownership first —
    * the error names the workspaces). FK behavior (schema-verified,
    * no Restrict relations point at User): Session/Account/
-   * WorkspaceMember/TeamMember/Notification/OAuthConnectionSession/
-   * BillingRequest cascade; Message.senderUserId, Conversation and
+   * WorkspaceMember/TeamMember/Notification/OAuthConnectionSession
+   * cascade; Message.senderUserId, Conversation and
    * ConversationAssignment assignee, Invitation.invitedBy, AuditLog
    * and PlatformAuditLog actor SetNull — conversation history stays,
    * authorless. createdById-style fields are plain strings (no FK)
@@ -1446,7 +1436,7 @@ export const platformProvisioningService = {
    * Grant/revoke the platform-admin flag, password-confirmed: the
    * acting superadmin re-enters their OWN account password (same
    * verify + throttle bucket as organization delete/purge), since
-   * this flag is full access to every customer and billing. The
+   * this flag is full access to every customer. The
    * last remaining admin can never be revoked (same guard as
    * scripts/make-platform-admin.ts) so the console can't lock
    * itself out. Self-revoke is allowed by the service when another
@@ -1503,10 +1493,7 @@ export const platformProvisioningService = {
       });
     } catch (error) {
       emailSent = false;
-      console.error(
-        `[provisioning] platform-admin email failed for ${user.email}`,
-        error,
-      );
+      console.error(`[provisioning] platform-admin email failed for ${user.email}`, error);
     }
     await logPlatformAction(
       admin,

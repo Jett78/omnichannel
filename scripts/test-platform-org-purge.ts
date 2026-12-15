@@ -14,7 +14,7 @@
  *  - signed-out and non-admin callers get 404;
  *  - wrong admin password is rejected (403) and deletes nothing;
  *  - correct password purges: organization, workspace, channel,
- *    subscription, invoice and payment rows are gone, the owner
+ *    subscription rows are gone, the owner
  *    user account remains, organization.purged audit row survives;
  *  - purging again (unknown id) is 404.
  *
@@ -32,8 +32,7 @@ const SUPERADMIN_PASSWORD = process.env.SUPERADMIN_PASSWORD ?? "Superadmin@123";
 
 const adapter = new PrismaPg({
   connectionString:
-    process.env.DATABASE_URL ??
-    "postgresql://uoi:uoi_password@localhost:5432/uoi?schema=public",
+    process.env.DATABASE_URL ?? "postgresql://uoi:uoi_password@localhost:5432/uoi?schema=public",
 });
 const prisma = new PrismaClient({ adapter });
 
@@ -80,7 +79,10 @@ async function request(
   return { status: res.status, json };
 }
 
-async function signIn(email: string, password: string): Promise<{ status: number; cookie: string }> {
+async function signIn(
+  email: string,
+  password: string,
+): Promise<{ status: number; cookie: string }> {
   await sleep(1200); // stay under Better Auth's sign-in rate limiter
   const res = await fetch(`${BASE}/api/auth/sign-in/email`, {
     method: "POST",
@@ -138,33 +140,11 @@ async function main(): Promise<void> {
   check("member signs in", memberSignIn.status === 200, `status ${memberSignIn.status}`);
   const memberCookie = memberSignIn.cookie;
 
-  // Billing + channel fixtures: purge must remove every row.
+  // Subscription + channel fixtures: purge must remove every row.
   const plan = await prisma.plan.findFirst({ where: { code: "starter" } });
   if (!plan) throw new Error("starter plan missing — seed first");
   const subscription = await prisma.subscription.create({
     data: { organizationId, planId: plan.id, status: "ACTIVE" },
-  });
-  const invoice = await prisma.invoice.create({
-    data: {
-      number: `INV-PURGE-${runId}`,
-      organizationId,
-      subscriptionId: subscription.id,
-      status: "PAID",
-      subtotal: 24000,
-      total: 24000,
-      issuedAt: new Date(),
-      dueAt: new Date(),
-    },
-  });
-  const payment = await prisma.payment.create({
-    data: {
-      organizationId,
-      invoiceId: invoice.id,
-      subscriptionId: subscription.id,
-      amount: 24000,
-      method: "MANUAL_BANK",
-      paidAt: new Date(),
-    },
   });
   const channel = await prisma.channel.create({
     data: {
@@ -234,29 +214,21 @@ async function main(): Promise<void> {
     ?.counts;
   check(
     "purge returns deleted counts",
-    counts?.workspaces === 1 &&
-      counts?.subscriptions === 1 &&
-      counts?.invoices === 1 &&
-      counts?.payments === 1,
+    counts?.workspaces === 1 && counts?.subscriptions === 1,
     JSON.stringify(counts),
   );
 
-  const [orgRow, workspaceRow, channelRow, subRow, invoiceRow, paymentRow, ownerRow] =
-    await Promise.all([
-      prisma.organization.findUnique({ where: { id: organizationId } }),
-      prisma.workspace.findUnique({ where: { id: workspaceId } }),
-      prisma.channel.findUnique({ where: { id: channel.id } }),
-      prisma.subscription.findUnique({ where: { id: subscription.id } }),
-      prisma.invoice.findUnique({ where: { id: invoice.id } }),
-      prisma.payment.findUnique({ where: { id: payment.id } }),
-      prisma.user.findUnique({ where: { email: ownerEmail } }),
-    ]);
+  const [orgRow, workspaceRow, channelRow, subRow, ownerRow] = await Promise.all([
+    prisma.organization.findUnique({ where: { id: organizationId } }),
+    prisma.workspace.findUnique({ where: { id: workspaceId } }),
+    prisma.channel.findUnique({ where: { id: channel.id } }),
+    prisma.subscription.findUnique({ where: { id: subscription.id } }),
+    prisma.user.findUnique({ where: { email: ownerEmail } }),
+  ]);
   check("organization row gone", orgRow === null);
   check("workspace row gone", workspaceRow === null);
   check("channel row gone (cascade)", channelRow === null);
   check("subscription row gone", subRow === null);
-  check("invoice row gone", invoiceRow === null);
-  check("payment row gone", paymentRow === null);
   check("owner user account remains", ownerRow !== null);
 
   const auditPurge = await prisma.platformAuditLog.findFirst({
@@ -281,15 +253,11 @@ main()
   })
   .finally(async () => {
     if (organizationId) {
-      await prisma.payment.deleteMany({ where: { organizationId } }).catch(() => null);
-      await prisma.invoice.deleteMany({ where: { organizationId } }).catch(() => null);
       await prisma.subscription.deleteMany({ where: { organizationId } }).catch(() => null);
       await prisma.workspace.deleteMany({ where: { organizationId } }).catch(() => null);
       await prisma.organization.delete({ where: { id: organizationId } }).catch(() => null);
     }
-    await prisma.user
-      .deleteMany({ where: { email: { in: cleanupUserEmails } } })
-      .catch(() => null);
+    await prisma.user.deleteMany({ where: { email: { in: cleanupUserEmails } } }).catch(() => null);
     await prisma.$disconnect();
     console.log(`\n${passed} passed, ${failed} failed`);
     process.exit(failed === 0 ? 0 : 1);

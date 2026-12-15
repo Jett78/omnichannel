@@ -14,7 +14,6 @@ import { getCurrentUser } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { notificationService } from "@/services/notification.service";
 import { outgoingWebhookService } from "@/services/outgoing-webhook.service";
-import { billingService } from "@/services/billing.service";
 import { platformPlansService } from "@/services/platform-plans.service";
 import { storeConnectionService } from "@/services/store.service";
 import { workspaceService } from "@/services/workspace.service";
@@ -43,24 +42,15 @@ export default async function SettingsPage() {
   // keeps profile, workspace, webhooks, the store connection and
   // notification preferences.
   const canManage = hasPermission(currentMember.role, "workspace.update");
-  const storeConnection = await storeConnectionService
-    .get(user.id, active.id)
-    .catch(() => null);
+  const storeConnection = await storeConnectionService.get(user.id, active.id).catch(() => null);
 
   const notificationPreferences = await notificationService.getPreferences(user.id);
 
-  // Plan & usage (Phase C shadow display) — OWNER/ADMIN only;
-  // billing info is not for agents.
+  // Plan & usage — OWNER/ADMIN only; plan info is not for agents.
   const planUsage = canManage
     ? await platformPlansService
         .organizationEntitlements(active.organizationId, active.id)
         .catch(() => null)
-    : null;
-  const billing = canManage
-    ? await billingService.customerBilling(active.organizationId).catch(() => null)
-    : null;
-  const pendingPlanName = billing?.pendingPlanId
-    ? (billing.plans.find((plan) => plan.id === billing.pendingPlanId)?.name ?? null)
     : null;
 
   return (
@@ -71,23 +61,7 @@ export default async function SettingsPage() {
       />
 
       {planUsage ? (
-        <PlanUsage
-          effective={planUsage.effective}
-          usage={planUsage.usage}
-          workspaceId={active.id}
-          now={new Date()}
-          billing={
-            billing
-              ? {
-                  invoices: billing.invoices,
-                  pendingRequest: billing.pendingRequest,
-                  plans: billing.plans,
-                  currentPlanId: billing.currentPlanId,
-                  pendingPlanName,
-                }
-              : null
-          }
-        />
+        <PlanUsage effective={planUsage.effective} usage={planUsage.usage} now={new Date()} />
       ) : null}
 
       <WorkspaceSettings

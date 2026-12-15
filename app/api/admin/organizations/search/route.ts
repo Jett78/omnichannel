@@ -5,8 +5,8 @@ import { requirePlatformAdminApi } from "@/lib/platform-admin";
 import { platformProvisioningService } from "@/services/platform-provisioning.service";
 
 /**
- * Platform admin only. Organization-picker search (billing
- * create-invoice): max 10 alive organizations by name/slug plus the
+ * Platform admin only. Organization-picker search: max 10 alive
+ * organizations by name/slug plus the
  * full match total. ?q=&limit=10
  */
 export async function GET(request: Request) {

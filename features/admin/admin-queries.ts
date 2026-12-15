@@ -78,7 +78,6 @@ export const adminKeys = {
   subscriptionDetail: (organizationId: string) =>
     ["admin", "subscriptions", "detail", organizationId] as const,
   usage: (params: Record<string, unknown>) => ["admin", "usage", params] as const,
-  billing: ["admin", "billing"] as const,
   audit: ["admin", "audit"] as const,
 };
 

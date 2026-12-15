@@ -119,7 +119,7 @@ async function main(): Promise<void> {
   );
   // Three public packages only (Jeet, 2026-12-13): Scale was removed
   // from launch data; the remove-scale migration deletes its row, or
-  // archives it when subscription/billing history references it.
+  // archives it when subscription history references it.
   const publishedPublicLaunch = plans.filter(
     (p) =>
       ["starter", "pro", "growth", "scale"].includes(p.code) &&
@@ -129,8 +129,7 @@ async function main(): Promise<void> {
   );
   check(
     "exactly 3 published public launch plans (starter/pro/growth)",
-    publishedPublicLaunch.length === 3 &&
-      publishedPublicLaunch.every((p) => p.code !== "scale"),
+    publishedPublicLaunch.length === 3 && publishedPublicLaunch.every((p) => p.code !== "scale"),
     JSON.stringify(publishedPublicLaunch.map((p) => p.code)),
   );
   check(
@@ -425,6 +424,27 @@ async function main(): Promise<void> {
     { key: "members.max", quantity: 2 },
   );
   check("add-on endpoint gone → 404", addonGone.status === 404, `got ${addonGone.status}`);
+
+  // ── Billing removed completely (Jeet, 2026-12-15) ─────────────────
+  for (const path of [
+    "/admin/billing",
+    "/api/admin/billing/invoices",
+    "/api/admin/billing/requests",
+    `/api/workspaces/${workspace.id}/billing`,
+    `/api/workspaces/${workspace.id}/billing/upgrade-request`,
+  ]) {
+    const res = await request("GET", path, superadmin.cookie);
+    check(`billing route gone: GET ${path} → 404`, res.status === 404, `got ${res.status}`);
+  }
+  const billingTables = await prisma.$queryRaw<{ name: string | null }[]>`
+    SELECT to_regclass('public."Invoice"')::text AS name
+    UNION ALL SELECT to_regclass('public."Payment"')::text
+    UNION ALL SELECT to_regclass('public."BillingRequest"')::text`;
+  check(
+    "billing tables dropped (Invoice/Payment/BillingRequest)",
+    billingTables.every((row) => row.name === null),
+    JSON.stringify(billingTables),
+  );
   const seatsOverride = await request("POST", "/api/admin/overrides", superadmin.cookie, {
     organizationId: organization.id,
     key: "members.max",
@@ -519,8 +539,7 @@ async function main(): Promise<void> {
     "edit expiry on existing subscription → honoured",
     editExpiry.status === 200 &&
       Math.abs(
-        new Date(editExpiry.json?.subscription?.currentPeriodEnd).getTime() -
-          fiveMonths.getTime(),
+        new Date(editExpiry.json?.subscription?.currentPeriodEnd).getTime() - fiveMonths.getTime(),
       ) < 60_000,
     `got ${editExpiry.status}`,
   );

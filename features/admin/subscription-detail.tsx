@@ -64,8 +64,6 @@ interface SubscriptionDetailData {
         enforcementMode: string;
         currentPeriodStart: string | null;
         currentPeriodEnd: string | null;
-        pendingPlanId: string | null;
-        pendingInterval: string | null;
       } | null;
       overrides: Array<{
         id: string;
@@ -90,26 +88,6 @@ interface SubscriptionDetailData {
       currentPeriodEnd: string | null;
       createdAt: string;
     }>;
-    invoices: Array<{
-      id: string;
-      number: string;
-      status: string;
-      kind: string;
-      total: number;
-      issuedAt: string | null;
-      dueAt: string | null;
-      paidAt: string | null;
-      createdAt: string;
-    }>;
-    payments: Array<{
-      id: string;
-      amount: number;
-      method: string;
-      status: string;
-      providerRef: string | null;
-      paidAt: string | null;
-      invoice: { number: string } | null;
-    }>;
   };
   plans: Array<
     PlanSummary & {
@@ -129,7 +107,7 @@ function isNotFound(error: unknown): boolean {
 /**
  * Subscription detail: everything for one organization — plan,
  * lifecycle dates, usage vs limits, actions (assign/change, status,
- * enforcement, billing, overrides), history, invoices.
+ * enforcement & expiry, overrides), and history.
  * Data comes from GET /api/admin/subscriptions/detail/[organizationId]
  * via React Query, so revisiting the page renders from cache while
  * it refetches.
@@ -178,7 +156,7 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
 
   const { detail, plans } = data;
 
-  const { organization, row, effective, usage, history, invoices, payments } = detail;
+  const { organization, row, effective, usage, history } = detail;
   const sub = row.subscription;
   const currentPlan = sub ? plans.find((plan) => plan.id === sub.plan.id) : null;
 
@@ -221,7 +199,9 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
               <Badge variant={sub.status === "ACTIVE" ? "success" : "warning"}>
                 {STATUS_LABELS[sub.status] ?? sub.status}
               </Badge>
-              <Badge variant="outline">{sub.billingInterval === "YEAR" ? "Yearly" : "Monthly"}</Badge>
+              <Badge variant="outline">
+                {sub.billingInterval === "YEAR" ? "Yearly" : "Monthly"}
+              </Badge>
               <Badge variant="muted">
                 {sub.enforcementMode.charAt(0) + sub.enforcementMode.slice(1).toLowerCase()}{" "}
                 enforcement
@@ -236,7 +216,10 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
       </div>
 
       {sub ? (
-        <section className="bg-card rounded-2xl border p-4 sm:p-5" aria-label="Subscription summary">
+        <section
+          className="bg-card rounded-2xl border p-4 sm:p-5"
+          aria-label="Subscription summary"
+        >
           <dl className="grid grid-cols-2 gap-x-6 gap-y-4 text-sm md:grid-cols-4">
             <div>
               <dt className="text-muted-foreground text-xs">Plan price</dt>
@@ -282,7 +265,7 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
             {sub.status === "PAST_DUE"
               ? `Past due: expiry has passed but the 7-day grace period keeps everything working until ${dateLabel(effective.subscription?.graceEndsAt ?? null) ?? "grace ends"}. After that the account goes read-only, then suspended, until renewed.`
               : sub.status === "READ_ONLY" || sub.status === "SUSPENDED"
-                ? "Unpaid past the grace period: renew (Billing → renewal invoice, record payment) to restore full access."
+                ? "Expired past the grace period: extend the expiry date below to restore full access."
                 : "Paid duration sets the expiry date. After expiry there is a 7-day grace period (past due, still fully usable), then read-only, then suspended until renewed."}
           </p>
         </section>
@@ -311,7 +294,11 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
                     {formatUsageValue(key, used)} / {formatLimit(key, limit)}
                     {effective.sources[key] !== "plan" ? (
                       <span className="text-muted-foreground ml-1.5 text-xs">
-                        ({effective.sources[key] === "override" ? "override" : effective.sources[key]})
+                        (
+                        {effective.sources[key] === "override"
+                          ? "override"
+                          : effective.sources[key]}
+                        )
                       </span>
                     ) : null}
                   </span>
@@ -354,8 +341,6 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
                 enforcementMode: sub.enforcementMode,
                 currentPeriodEnd: sub.currentPeriodEnd,
                 currentPeriodEndLabel: dateLabel(sub.currentPeriodEnd),
-                pendingPlanId: sub.pendingPlanId,
-                pendingInterval: sub.pendingInterval,
               }
             : null,
           overrides: row.overrides.map((override) => ({
@@ -381,87 +366,30 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
           }))}
       />
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="bg-card rounded-2xl border p-4 sm:p-5" aria-label="Recent invoices">
-          <h3 className="text-sm font-semibold">Recent invoices</h3>
-          {invoices.length === 0 ? (
-            <p className="text-muted-foreground mt-2 text-sm">No invoices yet.</p>
-          ) : (
-            <ul className="mt-2 divide-y text-sm">
-              {invoices.map((invoice) => (
-                <li key={invoice.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
-                  <span className="font-mono text-xs">{invoice.number}</span>
-                  <Badge variant={invoice.status === "PAID" ? "success" : "muted"}>
-                    {invoice.status}
-                  </Badge>
-                  <span className="text-muted-foreground text-xs capitalize">{invoice.kind}</span>
-                  <span className="ml-auto font-medium tabular-nums">
-                    {formatNpr(invoice.total)}
-                  </span>
-                  <span className="text-muted-foreground w-full text-xs tabular-nums">
-                    {invoice.paidAt
-                      ? `Paid ${dateLabel(invoice.paidAt)}`
-                      : invoice.dueAt
-                        ? `Due ${dateLabel(invoice.dueAt)}`
-                        : `Created ${dateLabel(invoice.createdAt)}`}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {payments.length > 0 ? (
-            <>
-              <h4 className="mt-4 text-sm font-semibold">Recent payments</h4>
-              <ul className="mt-2 divide-y text-sm">
-                {payments.map((payment) => (
-                  <li key={payment.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
-                    <span className="font-medium tabular-nums">{formatNpr(payment.amount)}</span>
-                    <span className="text-muted-foreground text-xs">
-                      {payment.method.replace("MANUAL_", "").toLowerCase()}
-                      {payment.invoice ? ` · ${payment.invoice.number}` : ""}
-                      {payment.providerRef ? ` · ref ${payment.providerRef}` : ""}
-                    </span>
-                    <Badge variant={payment.status === "SUCCEEDED" ? "success" : "muted"}>
-                      {payment.status}
-                    </Badge>
-                    <span className="text-muted-foreground ml-auto text-xs tabular-nums">
-                      {dateLabel(payment.paidAt)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : null}
-        </section>
-
-        <section
-          className="bg-card rounded-2xl border p-4 sm:p-5"
-          aria-label="Subscription history"
-        >
-          <h3 className="text-sm font-semibold">Subscription history</h3>
-          {history.length === 0 ? (
-            <p className="text-muted-foreground mt-2 text-sm">No subscription rows yet.</p>
-          ) : (
-            <ul className="mt-2 divide-y text-sm">
-              {history.map((entry) => (
-                <li key={entry.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
-                  <span className="font-medium">
-                    {entry.plan.name}{" "}
-                    <span className="text-muted-foreground text-xs">v{entry.plan.version}</span>
-                  </span>
-                  <Badge variant={entry.status === "ACTIVE" ? "success" : "muted"}>
-                    {STATUS_LABELS[entry.status] ?? entry.status}
-                  </Badge>
-                  <span className="text-muted-foreground ml-auto text-xs tabular-nums">
-                    {dateLabel(entry.currentPeriodStart) ?? dateLabel(entry.createdAt)} →{" "}
-                    {dateLabel(entry.currentPeriodEnd) ?? "—"}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
+      <section className="bg-card rounded-2xl border p-4 sm:p-5" aria-label="Subscription history">
+        <h3 className="text-sm font-semibold">Subscription history</h3>
+        {history.length === 0 ? (
+          <p className="text-muted-foreground mt-2 text-sm">No subscription rows yet.</p>
+        ) : (
+          <ul className="mt-2 divide-y text-sm">
+            {history.map((entry) => (
+              <li key={entry.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+                <span className="font-medium">
+                  {entry.plan.name}{" "}
+                  <span className="text-muted-foreground text-xs">v{entry.plan.version}</span>
+                </span>
+                <Badge variant={entry.status === "ACTIVE" ? "success" : "muted"}>
+                  {STATUS_LABELS[entry.status] ?? entry.status}
+                </Badge>
+                <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+                  {dateLabel(entry.currentPeriodStart) ?? dateLabel(entry.createdAt)} →{" "}
+                  {dateLabel(entry.currentPeriodEnd) ?? "—"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }

@@ -18,7 +18,7 @@ export default async function AdminPlansPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Plans"
-        description="Edit plans in place — limit changes apply to subscribers immediately, price changes from their next invoice. Delete archives plans with history."
+        description="Edit plans in place — limit changes apply to subscribers immediately. Delete archives plans with history."
       />
       <PlansManager />
     </div>

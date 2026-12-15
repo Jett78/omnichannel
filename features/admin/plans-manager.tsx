@@ -50,7 +50,7 @@ const selectClass = "border-input bg-background mt-1.5 h-9 w-full rounded-md bor
 
 /**
  * Plans: editable in place (entitlement changes apply to current
- * subscribers immediately; price changes from the next invoice).
+ * subscribers immediately).
  * Clone-to-new-version remains for staged changes. Delete archives
  * plans with history; zero-history plans hard-delete. Internal is
  * protected from archive/delete. Loads client-side via React Query
@@ -248,8 +248,8 @@ export function PlansManager() {
             <AlertDialogTitle>Delete {deleteTarget?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
               {deleteTarget && deleteTarget.historyCount > 0
-                ? `This plan has subscription/billing history (${deleteTarget.totalSubscriptionCount} subscription${deleteTarget.totalSubscriptionCount === 1 ? "" : "s"}), so it cannot be permanently deleted. It will be archived instead: hidden from new assignments, while existing subscribers keep working on it. You can unarchive it later.`
-                : "This plan has no subscriptions or billing history, so it will be permanently deleted with its prices and limits. This cannot be undone."}
+                ? `This plan has subscription history (${deleteTarget.totalSubscriptionCount} subscription${deleteTarget.totalSubscriptionCount === 1 ? "" : "s"}), so it cannot be permanently deleted. It will be archived instead: hidden from new assignments, while existing subscribers keep working on it. You can unarchive it later.`
+                : "This plan has no subscriptions, so it will be permanently deleted with its prices and limits. This cannot be undone."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -285,9 +285,7 @@ export function PlansManager() {
           <div className="flex flex-wrap items-center gap-2">
             <CardTitle>
               {plan.name}{" "}
-              <span className="text-muted-foreground text-sm font-normal">
-                v{plan.version}
-              </span>
+              <span className="text-muted-foreground text-sm font-normal">v{plan.version}</span>
             </CardTitle>
             <Badge
               variant={
@@ -305,8 +303,7 @@ export function PlansManager() {
               {year ? `${formatNpr(year.amount)}/year` : ""}
               {month ? ` · ${formatNpr(month.amount)}/month` : ""}
               {" · "}
-              {plan.subscriberCount}{" "}
-              subscriber{plan.subscriberCount === 1 ? "" : "s"}
+              {plan.subscriberCount} subscriber{plan.subscriberCount === 1 ? "" : "s"}
             </span>
           </div>
           {plan.description ? <CardDescription>{plan.description}</CardDescription> : null}
@@ -422,8 +419,7 @@ export function PlansManager() {
                 <p className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
                   {plan.subscriberCount} organization
                   {plan.subscriberCount === 1 ? " is" : "s are"} on this plan. Limit/feature changes
-                  apply to them immediately; price changes apply from their next invoice —
-                  already-paid periods do not change.
+                  apply to them immediately — already-paid periods do not change.
                 </p>
               ) : null}
               <div className="flex flex-wrap gap-3">

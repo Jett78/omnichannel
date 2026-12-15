@@ -28,9 +28,6 @@ export interface EffectiveEntitlements {
     enforcementMode: string;
     currentPeriodStart: Date | null;
     currentPeriodEnd: Date | null;
-    cancelAtPeriodEnd: boolean;
-    pendingPlanId: string | null;
-    pendingInterval: string | null;
     statusChangedAt: Date;
     graceEndsAt: Date | null;
   } | null;
@@ -57,7 +54,6 @@ export async function getCurrentSubscription(
     },
   });
 }
-
 
 type CurrentSubscription = NonNullable<Awaited<ReturnType<typeof getCurrentSubscription>>>;
 
@@ -99,9 +95,6 @@ function computeEffectiveEntitlements(
           enforcementMode: subscription.enforcementMode,
           currentPeriodStart: subscription.currentPeriodStart,
           currentPeriodEnd: subscription.currentPeriodEnd,
-          cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
-          pendingPlanId: subscription.pendingPlanId,
-          pendingInterval: subscription.pendingInterval,
           statusChangedAt: subscription.statusChangedAt,
           graceEndsAt: subscription.graceEndsAt,
         }
@@ -160,7 +153,7 @@ export async function getEffectiveEntitlementsForOrganizations(
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       include: {
         plan: { include: { entitlements: true, prices: true } },
-        },
+      },
     }),
     client.entitlementOverride.findMany({
       where: {
@@ -247,8 +240,7 @@ export function kathmanduMonthStart(now: Date = new Date()): Date {
     year: "numeric",
     month: "2-digit",
   }).formatToParts(now);
-  const get = (type: string) =>
-    Number(parts.find((p) => p.type === type)?.value ?? "0");
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? "0");
   return new Date(Date.UTC(get("year"), get("month") - 1, 1) - KATHMANDU_OFFSET_MS);
 }
 
@@ -444,8 +436,7 @@ export async function getOrganizationUsageForOrganizations(
     const usage = usageFor(row.workspaceId);
     if (!usage) continue;
     usage.aiActionsThisMonth += row._count._all;
-    usage.aiTokensThisMonth +=
-      (row._sum.inputTokens ?? 0) + (row._sum.outputTokens ?? 0);
+    usage.aiTokensThisMonth += (row._sum.inputTokens ?? 0) + (row._sum.outputTokens ?? 0);
   }
   for (const row of knowledgeEntriesByWorkspace) {
     const usage = usageFor(row.workspaceId);

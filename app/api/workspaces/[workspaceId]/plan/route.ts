@@ -12,7 +12,7 @@ interface RouteContext {
 /**
  * GET /api/workspaces/[workspaceId]/plan — the organization's plan,
  * effective entitlements and usage (Phase C shadow display).
- * OWNER/ADMIN only (workspace.update): billing info is not for agents.
+ * OWNER/ADMIN only (workspace.update): plan info is not for agents.
  */
 export async function GET(request: Request, context: RouteContext) {
   try {

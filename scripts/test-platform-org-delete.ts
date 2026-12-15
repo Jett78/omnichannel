@@ -78,7 +78,10 @@ async function request(
   return { status: res.status, json };
 }
 
-async function signIn(email: string, password: string): Promise<{ status: number; cookie: string }> {
+async function signIn(
+  email: string,
+  password: string,
+): Promise<{ status: number; cookie: string }> {
   await sleep(1200); // stay under Better Auth's sign-in rate limiter
   const res = await fetch(`${BASE}/api/auth/sign-in/email`, {
     method: "POST",
@@ -136,15 +139,15 @@ async function main(): Promise<void> {
   check("member signs in", memberSignIn.status === 200, `status ${memberSignIn.status}`);
   const memberCookie = memberSignIn.cookie;
 
-  const before = await request(
-    "GET",
-    `/api/workspaces/${workspaceId}/conversations`,
-    memberCookie,
+  const before = await request("GET", `/api/workspaces/${workspaceId}/conversations`, memberCookie);
+  check(
+    "member can read workspace before delete",
+    before.status === 200,
+    `status ${before.status}`,
   );
-  check("member can read workspace before delete", before.status === 200, `status ${before.status}`);
 
-  // Past-due subscription + overdue invoice: sweeps must skip both
-  // once the organization is deleted (no transition, no dunning).
+  // Past-due subscription: the lifecycle sweep must skip it once
+  // the organization is deleted (no transition).
   const plan = await prisma.plan.findFirst({ where: { code: "starter" } });
   if (!plan) throw new Error("starter plan missing — seed first");
   const past = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -155,18 +158,6 @@ async function main(): Promise<void> {
       status: "PAST_DUE",
       graceEndsAt: past,
       statusChangedAt: past,
-    },
-  });
-  const invoice = await prisma.invoice.create({
-    data: {
-      number: `INV-PROBE-${runId}`,
-      organizationId,
-      subscriptionId: subscription.id,
-      status: "OPEN",
-      subtotal: 24000,
-      total: 24000,
-      issuedAt: past,
-      dueAt: past,
     },
   });
 
@@ -222,9 +213,16 @@ async function main(): Promise<void> {
   check("deletedAt stamped", row?.deletedAt !== null);
   check("deletedByEmail is the acting admin", row?.deletedByEmail === SUPERADMIN_EMAIL);
 
-  const list = await request("GET", "/api/admin/organizations?search=" + encodeURIComponent(organizationId) + "&pageSize=100", adminCookie);
+  const list = await request(
+    "GET",
+    "/api/admin/organizations?search=" + encodeURIComponent(organizationId) + "&pageSize=100",
+    adminCookie,
+  );
   const listed = (list.json?.items ?? []) as { id: string }[];
-  check("deleted org leaves admin organizations list", !listed.some((o) => o.id === organizationId));
+  check(
+    "deleted org leaves admin organizations list",
+    !listed.some((o) => o.id === organizationId),
+  );
 
   const subs = await request("GET", "/api/admin/subscriptions?pageSize=100", adminCookie);
   const subRows = (subs.json?.items ?? []) as { organization: { id: string } }[];
@@ -256,11 +254,6 @@ async function main(): Promise<void> {
     select: { status: true },
   });
   check("subscription status untouched by sweep", subAfter?.status === "PAST_DUE");
-  const invoiceAfter = await prisma.invoice.findUnique({
-    where: { id: invoice.id },
-    select: { lastReminderAt: true },
-  });
-  check("no dunning reminder for deleted org", invoiceAfter?.lastReminderAt === null);
 
   const auditDelete = await prisma.platformAuditLog.findFirst({
     where: { action: "organization.deleted", targetId: organizationId },
@@ -331,14 +324,11 @@ main()
   })
   .finally(async () => {
     if (organizationId) {
-      await prisma.invoice.deleteMany({ where: { organizationId } }).catch(() => null);
       await prisma.subscription.deleteMany({ where: { organizationId } }).catch(() => null);
       await prisma.workspace.deleteMany({ where: { organizationId } }).catch(() => null);
       await prisma.organization.delete({ where: { id: organizationId } }).catch(() => null);
     }
-    await prisma.user
-      .deleteMany({ where: { email: { in: cleanupUserEmails } } })
-      .catch(() => null);
+    await prisma.user.deleteMany({ where: { email: { in: cleanupUserEmails } } }).catch(() => null);
     await prisma.$disconnect();
     console.log(`\n${passed} passed, ${failed} failed`);
     process.exit(failed === 0 ? 0 : 1);

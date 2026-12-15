@@ -14,7 +14,7 @@ import type { EntitlementKey, EntitlementValue } from "@/lib/entitlements-regist
  * Three public packages only (Jeet, 2026-12-13): Starter, Pro,
  * Growth. The former Scale plan was removed from launch data;
  * migration 20261213160000_remove_scale_plan deletes the Scale row
- * from existing databases (or archives it if billing/subscription
+ * from existing databases (or archives it if subscription
  * history references it). Internal is the hidden system plan.
  */
 

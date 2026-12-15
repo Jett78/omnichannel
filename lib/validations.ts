@@ -417,11 +417,9 @@ export const createOrganizationWorkspaceSchema = z.object({
 export type CreateOrganizationWorkspaceInput = z.infer<typeof createOrganizationWorkspaceSchema>;
 
 /** Custom plan expiry must be in the future (paid duration). */
-const futurePeriodEnd = z
-  .iso.datetime()
-  .refine((value) => new Date(value).getTime() > Date.now(), {
-    message: "Expiry date must be in the future",
-  });
+const futurePeriodEnd = z.iso.datetime().refine((value) => new Date(value).getTime() > Date.now(), {
+  message: "Expiry date must be in the future",
+});
 
 /** One-form onboarding: organization + owner account + workspace. */
 export const onboardCustomerSchema = z.object({
@@ -435,7 +433,7 @@ export const onboardCustomerSchema = z.object({
   workspaceName: z.string().trim().min(2, "Workspace name must be at least 2 characters").max(80),
   // Optional plan assignment at onboard (omit = no plan assigned).
   // currentPeriodEnd carries the paid duration (1/4/5 months or a
-  // custom expiry date); billingInterval prices renewals.
+  // custom expiry date); billingInterval is the plan interval label.
   planId: z.string().min(1).optional(),
   billingInterval: z.enum(["MONTH", "YEAR"]).optional(),
   currentPeriodEnd: futurePeriodEnd.optional(),
@@ -549,12 +547,9 @@ export const assignSubscriptionSchema = z.object({
 export type AssignSubscriptionInput = z.infer<typeof assignSubscriptionSchema>;
 
 export const updateSubscriptionSchema = z.object({
-  status: z
-    .enum(["ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "CANCELLED"])
-    .optional(),
+  status: z.enum(["ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "CANCELLED"]).optional(),
   enforcementMode: z.enum(["SHADOW", "SOFT", "HARD"]).optional(),
   currentPeriodEnd: futurePeriodEnd.nullable().optional(),
-  cancelAtPeriodEnd: z.boolean().optional(),
 });
 export type UpdateSubscriptionInput = z.infer<typeof updateSubscriptionSchema>;
 
@@ -567,65 +562,3 @@ export const createEntitlementOverrideSchema = z.object({
   expiresAt: z.iso.datetime().nullable().optional(),
 });
 export type CreateEntitlementOverrideInput = z.infer<typeof createEntitlementOverrideSchema>;
-
-// ─── Billing (Phase E, manual-first) ──────────────────────────────────────
-
-export const invoiceLineItemSchema = z.object({
-  description: z.string().trim().min(1, "Line item description is required").max(300),
-  quantity: z.number().int().min(1).max(10000).default(1),
-  /** Whole rupees; negative allowed for proration credit lines. */
-  unitAmount: z.number().int().min(-100_000_000).max(100_000_000),
-});
-export type InvoiceLineItemInput = z.infer<typeof invoiceLineItemSchema>;
-
-export const createInvoiceSchema = z.object({
-  organizationId: z.string().min(1),
-  subscriptionId: z.string().min(1).nullable().optional(),
-  lineItems: z.array(invoiceLineItemSchema).min(1, "Add at least one line item").max(50),
-  taxRatePercent: z.number().min(0).max(100).default(0),
-  dueInDays: z.number().int().min(0).max(365).default(7),
-  notes: z.string().trim().max(1000).nullable().optional(),
-  issueImmediately: z.boolean().default(true),
-});
-export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
-
-export const recordPaymentSchema = z.object({
-  organizationId: z.string().min(1).optional(),
-  invoiceId: z.string().min(1).nullable().optional(),
-  subscriptionId: z.string().min(1).nullable().optional(),
-  /** Whole rupees. Zero allowed only to settle a zero-total invoice. */
-  amount: z.number().int().min(0).max(100_000_000),
-  method: z.enum(["MANUAL_BANK", "MANUAL_CASH", "MANUAL_OTHER"]),
-  providerRef: z.string().trim().max(200).nullable().optional(),
-  notes: z.string().trim().max(1000).nullable().optional(),
-  paidAt: z.iso.datetime().optional(),
-  /** Standalone payment (no invoice): extend this subscription. */
-  extendSubscription: z.boolean().default(false),
-});
-export type RecordPaymentInput = z.infer<typeof recordPaymentSchema>;
-
-export const generateRenewalInvoiceSchema = z.object({
-  subscriptionId: z.string().min(1),
-  dueInDays: z.number().int().min(0).max(365).default(7),
-  issueImmediately: z.boolean().default(true),
-});
-export type GenerateRenewalInvoiceInput = z.infer<typeof generateRenewalInvoiceSchema>;
-
-export const planChangeQuoteSchema = z.object({
-  subscriptionId: z.string().min(1),
-  planId: z.string().min(1),
-  billingInterval: z.enum(["MONTH", "YEAR"]).default("YEAR"),
-});
-export type PlanChangeQuoteInput = z.infer<typeof planChangeQuoteSchema>;
-
-export const reviewBillingRequestSchema = z.object({
-  reviewNote: z.string().trim().max(1000).nullable().optional(),
-});
-export type ReviewBillingRequestInput = z.infer<typeof reviewBillingRequestSchema>;
-
-export const createUpgradeRequestSchema = z.object({
-  planId: z.string().min(1),
-  billingInterval: z.enum(["MONTH", "YEAR"]).default("YEAR"),
-  note: z.string().trim().max(1000).nullable().optional(),
-});
-export type CreateUpgradeRequestInput = z.infer<typeof createUpgradeRequestSchema>;
