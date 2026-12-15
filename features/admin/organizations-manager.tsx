@@ -66,6 +66,9 @@ export interface AdminOrganizationRow {
   /** Current plan name + subscription status, null when unassigned. */
   planName: string | null;
   planStatus: string | null;
+  /** Effective workspaces.max (null = unlimited or no plan). */
+  workspaceLimit: number | null;
+  enforcementMode: string;
   workspaces: {
     id: string;
     name: string;
@@ -743,6 +746,12 @@ export function OrganizationsManager() {
             visibleOrganizations.map((organization) => {
               const draft = workspaceDrafts[organization.id] ?? { name: "", ownerUserId: "" };
               const error = workspaceErrors[organization.id];
+              // Plan workspace cap: SOFT/HARD block at the limit
+              // (server enforces too); SHADOW/no-plan never blocks.
+              const workspaceLimitReached =
+                organization.workspaceLimit !== null &&
+                organization.enforcementMode !== "SHADOW" &&
+                organization.workspaceCount >= organization.workspaceLimit;
               return (
                 <section
                   key={organization.id}
@@ -802,7 +811,15 @@ export function OrganizationsManager() {
                         <h4 className="text-sm font-semibold">Workspaces</h4>
                         <span className="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-xs font-medium tabular-nums">
                           {organization.workspaceCount}
+                          {organization.workspaceLimit !== null
+                            ? ` / ${organization.workspaceLimit}`
+                            : ""}
                         </span>
+                        {workspaceLimitReached ? (
+                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
+                            {organization.planName ?? "Plan"} workspace limit reached
+                          </span>
+                        ) : null}
                         <span className="text-muted-foreground ml-auto text-xs tabular-nums">
                           {organization.memberCount} member
                           {organization.memberCount === 1 ? "" : "s"} across this organization
@@ -901,8 +918,10 @@ export function OrganizationsManager() {
                     >
                       <div className="w-full">
                         <h4 className="text-sm font-semibold">Add workspace</h4>
-                        <p className="text-muted-foreground mt-0.5 truncate text-xs">
-                          Creates a new workspace under {organization.name}.
+                        <p className="text-muted-foreground mt-0.5 text-xs">
+                          {workspaceLimitReached
+                            ? `The ${organization.planName ?? "current"} plan includes ${organization.workspaceLimit} workspace${organization.workspaceLimit === 1 ? "" : "s"} and ${organization.workspaceCount} ${organization.workspaceCount === 1 ? "is" : "are"} in use. Upgrade the plan or grant a workspaces override to add another.`
+                            : `Creates a new workspace under ${organization.name}.${organization.workspaceLimit !== null ? ` ${organization.workspaceCount} of ${organization.workspaceLimit} plan workspaces in use.` : ""}`}
                         </p>
                       </div>
                       <div className="min-w-48 flex-1">
@@ -940,7 +959,7 @@ export function OrganizationsManager() {
                       <Button
                         type="submit"
                         variant="outline"
-                        disabled={workspacePending === organization.id}
+                        disabled={workspacePending === organization.id || workspaceLimitReached}
                       >
                         <Plus className="size-4" />
                         {workspacePending === organization.id ? "Creating…" : "Create workspace"}

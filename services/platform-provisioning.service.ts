@@ -9,6 +9,15 @@ import {
   sendPlatformAdminChangedEmail,
   sendSetPasswordEmail,
 } from "@/lib/mail";
+import {
+  assertOrgSeatForUser,
+  lockOrganization,
+} from "@/lib/entitlement-enforcement";
+import {
+  ENTITLEMENT_REGISTRY,
+  getEffectiveEntitlementsForOrganizations,
+  normalizeEntitlementValue,
+} from "@/lib/entitlements";
 import { logPlatformAction, type PlatformAdmin } from "@/lib/platform-admin";
 import { prisma } from "@/lib/prisma";
 import {
@@ -396,7 +405,11 @@ export const platformProvisioningService = {
     });
     const pageWorkspaceIds = organizations.flatMap((o) => o.workspaces.map((w) => w.id));
     // Member counts + acting-admin membership, scoped to the page.
-    const [memberCounts, adminMemberships] = await Promise.all([
+    // Effective entitlements (batched, page-only) so the Add-workspace
+    // form can show usage vs the plan's workspaces.max and disable
+    // creation at the cap in SOFT/HARD (SHADOW/no-plan never blocks).
+    const [effectiveByOrg, memberCounts, adminMemberships] = await Promise.all([
+      getEffectiveEntitlementsForOrganizations(organizations.map((o) => o.id)),
       prisma.workspaceMember.groupBy({
         by: ["workspaceId"],
         where: { workspaceId: { in: pageWorkspaceIds } },
@@ -431,6 +444,17 @@ export const platformProvisioningService = {
         ),
         planName: organization.subscriptions[0]?.plan.name ?? null,
         planStatus: organization.subscriptions[0]?.status ?? null,
+        // Effective workspaces.max (plan + overrides; null =
+        // unlimited) + enforcement mode for the Add-workspace form.
+        // No subscription → SHADOW semantics, never blocks.
+        workspaceLimit: (() => {
+          const effective = effectiveByOrg.get(organization.id);
+          if (!effective?.subscription) return null;
+          const value = effective.values["workspaces.max"];
+          return typeof value === "number" ? value : null;
+        })(),
+        enforcementMode:
+          effectiveByOrg.get(organization.id)?.subscription?.enforcementMode ?? "SHADOW",
         workspaces: organization.workspaces.map((workspace) => ({
           id: workspace.id,
           name: workspace.name,
@@ -726,13 +750,40 @@ export const platformProvisioningService = {
     if (input.planId) {
       const plan = await prisma.plan.findUnique({
         where: { id: input.planId },
-        select: { id: true, code: true, version: true, status: true },
+        select: {
+          id: true,
+          code: true,
+          version: true,
+          name: true,
+          status: true,
+          entitlements: { select: { key: true, value: true } },
+        },
       });
       if (!plan) throw AppError.badRequest("Plan does not exist");
       if (plan.status !== "PUBLISHED") {
         throw AppError.badRequest(
           `Plan ${plan.code} v${plan.version} is ${plan.status} — only PUBLISHED plans can be assigned`,
         );
+      }
+      // Onboarding creates 1 workspace + 1 owner seat BEFORE the
+      // plan is assigned, so a plan that allows neither must be
+      // rejected up front — otherwise the org would start life
+      // already over its HARD limit. Missing entitlement rows fall
+      // back to registry defaults (0), same as enforcement.
+      for (const key of ["workspaces.max", "members.max"] as const) {
+        const row = plan.entitlements.find((entry) => entry.key === key);
+        const value = row
+          ? normalizeEntitlementValue(key, row.value)
+          : ENTITLEMENT_REGISTRY[key].default;
+        if (typeof value === "number" && value < 1) {
+          throw new AppError(
+            `The ${plan.name} plan includes ${value} ${ENTITLEMENT_REGISTRY[key].label.toLowerCase()}, ` +
+              `so onboarding (1 workspace, 1 owner seat) would exceed it. ` +
+              `Pick a different plan, or onboard without a plan and grant an override first.`,
+            "PLAN_LIMIT_EXCEEDED",
+            403,
+          );
+        }
       }
     }
     const email = input.ownerEmail.toLowerCase();
@@ -926,6 +977,14 @@ export const platformProvisioningService = {
     if (ownerChanges) changedFields.push("owner");
 
     const updated = await prisma.$transaction(async (tx) => {
+      if (newOwner && ownerChanges) {
+        // Ownership transfer to someone new to the org creates a
+        // membership row directly — it must fit members.max like
+        // any other seat (previous owners stay as ADMIN, so no
+        // seat is freed). Serialized on the org lock.
+        await lockOrganization(tx, workspace.organizationId);
+        await assertOrgSeatForUser(workspace.organizationId, newOwner.id, tx);
+      }
       // Slug follows the name: derive + dedupe (excluding self)
       // inside the transaction. Name unchanged → slug untouched,
       // even if a legacy slug no longer matches the name.

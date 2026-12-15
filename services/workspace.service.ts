@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 
 import {
   assertNotRestricted,
+  assertOrgSeatForUser,
   assertQuota,
   assertQuotaForOrganization,
   lockOrganization,
@@ -168,6 +169,11 @@ export const workspaceService = {
         // is SHADOW by definition and needs no check.
         await lockOrganization(tx, orgId);
         await assertQuotaForOrganization(orgId, "workspaces.max", 1, tx);
+        // The owner membership created below is also a seat: an
+        // owner new to the organization must fit members.max, not
+        // just workspaces.max (admin provisioning included — grant
+        // an override to raise the limit).
+        await assertOrgSeatForUser(orgId, userId, tx);
       }
       if (!orgId) {
         const organization = await tx.organization.create({

@@ -278,6 +278,55 @@ export async function assertQuotaForOrganization(
   }
 }
 
+/**
+ * Seat check for adding a user to an organization OUTSIDE the invite
+ * flow (admin creates a workspace with a new owner, or transfers
+ * workspace ownership to someone new to the org). Those paths create
+ * a WorkspaceMember row directly, so without this they would add a
+ * seat past members.max. A user who already holds a seat in the org,
+ * or whose email already holds a pending invitation (which reserves
+ * a seat), consumes nothing new — same rule as inviteMember.
+ * Caller must hold lockOrganization inside the same transaction.
+ */
+export async function assertOrgSeatForUser(
+  organizationId: string,
+  userId: string,
+  tx: Prisma.TransactionClient,
+): Promise<void> {
+  const orgWorkspaceIds = (
+    await tx.workspace.findMany({
+      where: { organizationId },
+      select: { id: true },
+    })
+  ).map((w) => w.id);
+  const memberInOrg = await tx.workspaceMember.findFirst({
+    where: { workspaceId: { in: orgWorkspaceIds }, userId },
+    select: { id: true },
+  });
+  if (memberInOrg) return;
+  const user = await tx.user.findUnique({
+    where: { id: userId },
+    select: { email: true },
+  });
+  const pendingInOrg = user
+    ? await tx.invitation.findFirst({
+        where: {
+          workspaceId: { in: orgWorkspaceIds },
+          email: { equals: user.email, mode: "insensitive" },
+          status: "PENDING",
+          expiresAt: { gt: new Date() },
+        },
+        select: { id: true },
+      })
+    : null;
+  await assertQuotaForOrganization(
+    organizationId,
+    "members.max",
+    pendingInOrg ? 0 : 1,
+    tx,
+  );
+}
+
 export interface FeatureEvaluation {
   /** True when the action may proceed (feature on, or SHADOW mode). */
   allowed: boolean;
