@@ -156,7 +156,7 @@ async function currentSubscription(organizationId: string) {
   return prisma.subscription.findFirst({
     where: { organizationId, status: { not: "CANCELLED" } },
     orderBy: { createdAt: "desc" },
-    include: { plan: { select: { code: true } }, addons: true },
+    include: { plan: { select: { code: true } } },
   });
 }
 
@@ -279,10 +279,6 @@ async function main(): Promise<void> {
       currentPeriodEnd: new Date(now + 183 * DAY_MS),
     },
   });
-  await request("POST", `/api/admin/subscriptions/${upgrade.subscription.id}/addons`, admin, {
-    key: "members.max",
-    quantity: 2,
-  });
   const quoteRes = await request("POST", "/api/admin/billing/quote", admin, {
     subscriptionId: upgrade.subscription.id,
     planId: pro.id,
@@ -320,12 +316,11 @@ async function main(): Promise<void> {
   );
   const upgradedSub = await currentSubscription(upgrade.organization.id);
   check(
-    "paying upgrade invoice switches to Pro, add-ons carried",
+    "paying upgrade invoice switches to Pro",
     payUpgrade.json?.invoice?.status === "PAID" &&
       upgradedSub?.plan.code === "pro" &&
-      upgradedSub?.status === "ACTIVE" &&
-      upgradedSub.addons.some((a) => a.key === "members.max" && a.quantity === 2),
-    `plan=${upgradedSub?.plan.code} addons=${JSON.stringify(upgradedSub?.addons)}`,
+      upgradedSub?.status === "ACTIVE",
+    `plan=${upgradedSub?.plan.code}`,
   );
 
   // ── Scheduled downgrade applied by lifecycle sweep ────────────────
@@ -588,13 +583,6 @@ async function cleanup(): Promise<void> {
     await prisma.invoice.deleteMany({ where: { organizationId } });
     await prisma.billingRequest.deleteMany({ where: { organizationId } });
     await prisma.entitlementOverride.deleteMany({ where: { organizationId } });
-    const subs = await prisma.subscription.findMany({
-      where: { organizationId },
-      select: { id: true },
-    });
-    for (const sub of subs) {
-      await prisma.subscriptionAddon.deleteMany({ where: { subscriptionId: sub.id } });
-    }
     await prisma.subscription.deleteMany({ where: { organizationId } });
     await prisma.workspace.deleteMany({ where: { organizationId } });
     await prisma.organization.deleteMany({ where: { id: organizationId } });

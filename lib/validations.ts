@@ -545,12 +545,6 @@ export const updateSubscriptionSchema = z.object({
 });
 export type UpdateSubscriptionInput = z.infer<typeof updateSubscriptionSchema>;
 
-export const subscriptionAddonSchema = z.object({
-  key: z.string().min(1).max(60),
-  quantity: z.number().int().min(0).max(1_000_000),
-});
-export type SubscriptionAddonInput = z.infer<typeof subscriptionAddonSchema>;
-
 export const createEntitlementOverrideSchema = z.object({
   organizationId: z.string().min(1),
   workspaceId: z.string().min(1).nullable().optional(),

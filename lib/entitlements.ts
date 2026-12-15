@@ -18,7 +18,7 @@ import {
 
 export * from "@/lib/entitlements-registry";
 
-export type EntitlementSource = "plan" | "addon" | "override" | "default";
+export type EntitlementSource = "plan" | "override" | "default";
 
 export interface EffectiveEntitlements {
   subscription: {
@@ -38,8 +38,6 @@ export interface EffectiveEntitlements {
   values: Record<EntitlementKey, EntitlementValue>;
   /** Where each effective value came from, for admin/customer UI. */
   sources: Record<EntitlementKey, EntitlementSource>;
-  /** Add-on quantities folded into `values` (quantity keys only). */
-  addons: Partial<Record<EntitlementKey, number>>;
 }
 
 /**
@@ -56,7 +54,6 @@ export async function getCurrentSubscription(
     orderBy: { createdAt: "desc" },
     include: {
       plan: { include: { entitlements: true, prices: true } },
-      addons: true,
     },
   });
 }
@@ -64,7 +61,7 @@ export async function getCurrentSubscription(
 
 type CurrentSubscription = NonNullable<Awaited<ReturnType<typeof getCurrentSubscription>>>;
 
-/** Pure fold: plan entitlements + add-ons + overrides → effective values. */
+/** Pure fold: plan entitlements + overrides → effective values. */
 function computeEffectiveEntitlements(
   subscription: CurrentSubscription | null,
   overrides: { key: string; value: unknown; workspaceId: string | null }[],
@@ -75,23 +72,11 @@ function computeEffectiveEntitlements(
     values[key] = ENTITLEMENT_REGISTRY[key].default;
     sources[key] = "default";
   }
-  const addons: Partial<Record<EntitlementKey, number>> = {};
   if (subscription) {
     for (const row of subscription.plan.entitlements) {
       if (!isEntitlementKey(row.key)) continue;
       values[row.key] = normalizeEntitlementValue(row.key, row.value);
       sources[row.key] = "plan";
-    }
-    for (const addon of subscription.addons) {
-      if (!isEntitlementKey(addon.key)) continue;
-      if (ENTITLEMENT_REGISTRY[addon.key].kind !== "quantity") continue;
-      addons[addon.key] = (addons[addon.key] ?? 0) + addon.quantity;
-      const current = values[addon.key];
-      // Unlimited stays unlimited; add-ons only raise finite limits.
-      if (typeof current === "number") {
-        values[addon.key] = current + addon.quantity;
-        sources[addon.key] = "addon";
-      }
     }
   }
   // Org-level first, workspace-level wins (NULLS sort last in Postgres,
@@ -131,7 +116,6 @@ function computeEffectiveEntitlements(
       : null,
     values,
     sources,
-    addons,
   };
 }
 
@@ -158,7 +142,7 @@ export async function getEffectiveEntitlements(
 /**
  * Batched org-level effective entitlements for a PAGE of organizations
  * (admin lists): two scoped queries total — current subscriptions
- * (with plan entitlements + add-ons) and active org-level overrides —
+ * (with plan entitlements) and active org-level overrides —
  * instead of two queries per organization. Workspace-level overrides
  * are excluded, matching getEffectiveEntitlements(orgId) with no
  * workspace argument.
@@ -176,8 +160,7 @@ export async function getEffectiveEntitlementsForOrganizations(
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       include: {
         plan: { include: { entitlements: true, prices: true } },
-        addons: true,
-      },
+        },
     }),
     client.entitlementOverride.findMany({
       where: {

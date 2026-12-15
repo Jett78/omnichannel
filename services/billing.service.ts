@@ -331,7 +331,6 @@ async function switchSubscriptionPlanTx(
   const previous = await tx.subscription.findFirst({
     where: { organizationId: args.organizationId, status: { not: "CANCELLED" } },
     orderBy: { createdAt: "desc" },
-    include: { addons: true },
   });
   if (previous) {
     await tx.subscription.update({
@@ -350,11 +349,6 @@ async function switchSubscriptionPlanTx(
       currentPeriodEnd: addBillingInterval(args.periodStart, args.billingInterval),
       graceEndsAt: null,
       statusChangedAt: args.now,
-      addons: previous
-        ? {
-            create: previous.addons.map((a) => ({ key: a.key, quantity: a.quantity })),
-          }
-        : undefined,
     },
     include: { plan: { select: { id: true, code: true, name: true } } },
   });
@@ -664,7 +658,6 @@ export const billingService = {
       where: { id: input.subscriptionId },
       include: {
         plan: { select: { id: true, name: true } },
-        addons: true,
         organization: { select: { name: true } },
       },
     });
@@ -682,11 +675,6 @@ export const billingService = {
             quantity: 1,
             unitAmount: price,
           },
-          ...subscription.addons.map((addon) => ({
-            description: `Add-on ${addon.key} × ${addon.quantity} (included/manual pricing)`,
-            quantity: 1,
-            unitAmount: 0,
-          })),
         ],
         dueInDays: input.dueInDays,
         issueImmediately: input.issueImmediately,

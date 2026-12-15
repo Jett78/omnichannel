@@ -1024,7 +1024,6 @@ model Subscription {
   organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   plan         Plan                @relation(fields: [planId], references: [id], onDelete: Restrict)
   pendingPlan  Plan?               @relation("SubscriptionPendingPlan", fields: [pendingPlanId], references: [id], onDelete: SetNull)
-  addons       SubscriptionAddon[]
   invoices     Invoice[]
   payments     Payment[]
 
@@ -1032,21 +1031,6 @@ model Subscription {
   @@index([planId])
   // Admin subscriptions/organizations status filter join.
   @@index([status, organizationId])
-}
-
-/** Purchased extras (seats/channels/AI packs) added on top of plan limits. */
-model SubscriptionAddon {
-  id             String @id @default(cuid())
-  subscriptionId String
-  /** Entitlement quantity key, e.g. "members.max". */
-  key            String
-  quantity       Int
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
-
-  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
-
-  @@unique([subscriptionId, key])
 }
 
 /**

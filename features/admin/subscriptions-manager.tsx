@@ -23,7 +23,7 @@ import {
   SEARCH_DEBOUNCE_MS,
   useServerList,
 } from "@/features/admin/use-server-list";
-import { ENTITLEMENT_KEYS, ENTITLEMENT_REGISTRY, QUANTITY_KEYS } from "@/lib/entitlements-registry";
+import { ENTITLEMENT_KEYS, ENTITLEMENT_REGISTRY } from "@/lib/entitlements-registry";
 
 export interface AdminSubscriptionRow {
   organization: { id: string; name: string; slug: string };
@@ -36,7 +36,6 @@ export interface AdminSubscriptionRow {
     currentPeriodEndLabel: string | null;
     pendingPlanId: string | null;
     pendingInterval: string | null;
-    addons: { key: string; quantity: number }[];
   } | null;
   overrides: {
     id: string;
@@ -103,7 +102,6 @@ export interface AdminSubscriptionSummaryApiRow {
     currentPeriodEnd: string | Date | null;
     pendingPlanId: string | null;
     pendingInterval: string | null;
-    addons: { key: string; quantity: number }[];
   } | null;
   overrides: {
     id: string;
@@ -143,7 +141,6 @@ export function toSubscriptionSummaryRow(
           currentPeriodEndLabel: label(row.subscription.currentPeriodEnd),
           pendingPlanId: row.subscription.pendingPlanId,
           pendingInterval: row.subscription.pendingInterval,
-          addons: row.subscription.addons,
         }
       : null,
     overrides: row.overrides.map((override) => ({
@@ -471,9 +468,6 @@ export function SubscriptionDetailManager({
   const [assignDrafts, setAssignDrafts] = useState<
     Record<string, { planId: string; billingInterval: string }>
   >({});
-  const [addonDrafts, setAddonDrafts] = useState<Record<string, { key: string; quantity: string }>>(
-    {},
-  );
   const [overrideDrafts, setOverrideDrafts] = useState<
     Record<string, { key: string; value: string; reason: string; expiresAt: string }>
   >({});
@@ -520,7 +514,6 @@ export function SubscriptionDetailManager({
   const org = row.organization;
   const sub = row.subscription;
   const draft = assignDraft(org.id);
-  const addonDraft = addonDrafts[org.id] ?? { key: "members.max", quantity: "" };
   const quote = quotes[org.id];
   const overrideDraft = overrideDrafts[org.id] ?? {
     key: "webhooks.enabled",
@@ -662,68 +655,6 @@ export function SubscriptionDetailManager({
                   <option value="SOFT">SOFT (limits block)</option>
                   <option value="HARD">HARD (limits + lifecycle)</option>
                 </select>
-              </div>
-              <div className="min-w-56 flex-1">
-                <Label htmlFor={`addon-key-${org.id}`}>Add-on (extra quantity)</Label>
-                <div className="flex gap-2">
-                  <select
-                    id={`addon-key-${org.id}`}
-                    className={selectClass}
-                    value={addonDraft.key}
-                    onChange={(e) =>
-                      setAddonDrafts({
-                        ...addonDrafts,
-                        [org.id]: { ...addonDraft, key: e.target.value },
-                      })
-                    }
-                  >
-                    {QUANTITY_KEYS.map((key) => (
-                      <option key={key} value={key}>
-                        {ENTITLEMENT_REGISTRY[key].label}
-                      </option>
-                    ))}
-                  </select>
-                  <Input
-                    className="mt-1.5 w-24"
-                    type="number"
-                    min={0}
-                    placeholder="Qty"
-                    value={addonDraft.quantity}
-                    onChange={(e) =>
-                      setAddonDrafts({
-                        ...addonDrafts,
-                        [org.id]: { ...addonDraft, quantity: e.target.value },
-                      })
-                    }
-                  />
-                  <Button
-                    variant="outline"
-                    className="mt-1.5"
-                    disabled={pending === `addon-${org.id}`}
-                    onClick={() =>
-                      run(`addon-${org.id}`, () =>
-                        adminFetch(`/api/admin/subscriptions/${sub.id}/addons`, "POST", {
-                          key: addonDraft.key,
-                          quantity: Number(addonDraft.quantity) || 0,
-                        }),
-                      )
-                    }
-                  >
-                    Set
-                  </Button>
-                </div>
-                {sub.addons.length > 0 ? (
-                  <p className="text-muted-foreground mt-1.5 text-xs">
-                    Current:{" "}
-                    {sub.addons
-                      .map(
-                        (a) =>
-                          `+${a.quantity} ${ENTITLEMENT_REGISTRY[a.key as keyof typeof ENTITLEMENT_REGISTRY]?.label ?? a.key}`,
-                      )
-                      .join(", ")}{" "}
-                    (set quantity 0 to clear)
-                  </p>
-                ) : null}
               </div>
             </div>
           ) : null}

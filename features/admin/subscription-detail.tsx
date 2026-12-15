@@ -52,7 +52,6 @@ interface SubscriptionDetailData {
         currentPeriodEnd: string | null;
         pendingPlanId: string | null;
         pendingInterval: string | null;
-        addons: { key: string; quantity: number }[];
       } | null;
       overrides: Array<{
         id: string;
@@ -116,7 +115,7 @@ function isNotFound(error: unknown): boolean {
 /**
  * Subscription detail: everything for one organization — plan,
  * lifecycle dates, usage vs limits, actions (assign/change, status,
- * enforcement, add-ons, billing, overrides), history, invoices.
+ * enforcement, billing, overrides), history, invoices.
  * Data comes from GET /api/admin/subscriptions/detail/[organizationId]
  * via React Query, so revisiting the page renders from cache while
  * it refetches.
@@ -314,7 +313,6 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
                 currentPeriodEndLabel: dateLabel(sub.currentPeriodEnd),
                 pendingPlanId: sub.pendingPlanId,
                 pendingInterval: sub.pendingInterval,
-                addons: sub.addons,
               }
             : null,
           overrides: row.overrides.map((override) => ({

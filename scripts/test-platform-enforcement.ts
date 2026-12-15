@@ -759,13 +759,6 @@ async function main(): Promise<void> {
 async function cleanup(): Promise<void> {
   for (const organizationId of cleanupOrganizationIds) {
     await prisma.entitlementOverride.deleteMany({ where: { organizationId } });
-    const subs = await prisma.subscription.findMany({
-      where: { organizationId },
-      select: { id: true },
-    });
-    for (const sub of subs) {
-      await prisma.subscriptionAddon.deleteMany({ where: { subscriptionId: sub.id } });
-    }
     await prisma.subscription.deleteMany({ where: { organizationId } });
     await prisma.workspace.deleteMany({ where: { organizationId } });
     await prisma.organization.deleteMany({ where: { id: organizationId } });

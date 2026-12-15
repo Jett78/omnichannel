@@ -19,13 +19,11 @@ import {
   assignSubscriptionSchema,
   createEntitlementOverrideSchema,
   createPlanSchema,
-  subscriptionAddonSchema,
   updatePlanSchema,
   updateSubscriptionSchema,
   type AssignSubscriptionInput,
   type CreateEntitlementOverrideInput,
   type CreatePlanInput,
-  type SubscriptionAddonInput,
   type UpdatePlanInput,
   type UpdateSubscriptionInput,
 } from "@/lib/validations";
@@ -120,7 +118,6 @@ async function subscriptionRowsForOrganizations(
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       include: {
         plan: { select: { id: true, code: true, version: true, name: true } },
-        addons: true,
       },
     }),
     prisma.entitlementOverride.findMany({
@@ -156,7 +153,6 @@ async function subscriptionRowsForOrganizations(
             cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
             pendingPlanId: subscription.pendingPlanId,
             pendingInterval: subscription.pendingInterval,
-            addons: subscription.addons.map((a) => ({ key: a.key, quantity: a.quantity })),
           }
         : null,
       overrides: (overridesByOrg.get(organization.id) ?? []).map((o) => ({
@@ -661,48 +657,6 @@ export const platformPlansService = {
       },
     });
     return updated;
-  },
-
-  /** Set (or clear with quantity 0) an add-on quantity on a subscription. */
-  async setSubscriptionAddon(
-    admin: PlatformAdmin,
-    subscriptionId: string,
-    rawInput: SubscriptionAddonInput,
-  ) {
-    const input = subscriptionAddonSchema.parse(rawInput);
-    if (!isEntitlementKey(input.key)) {
-      throw AppError.badRequest(`Unknown entitlement key: ${input.key}`);
-    }
-    if (ENTITLEMENT_REGISTRY[input.key].kind !== "quantity") {
-      throw AppError.badRequest("Add-ons only apply to quantity entitlements");
-    }
-    const subscription = await prisma.subscription.findUnique({
-      where: { id: subscriptionId },
-      select: { id: true, organizationId: true },
-    });
-    if (!subscription) throw AppError.notFound("Subscription not found");
-
-    if (input.quantity === 0) {
-      await prisma.subscriptionAddon.deleteMany({
-        where: { subscriptionId, key: input.key },
-      });
-    } else {
-      await prisma.subscriptionAddon.upsert({
-        where: { subscriptionId_key: { subscriptionId, key: input.key } },
-        update: { quantity: input.quantity },
-        create: { subscriptionId, key: input.key, quantity: input.quantity },
-      });
-    }
-    await logPlatformAction(admin, "subscription.addon_set", {
-      targetType: "subscription",
-      targetId: subscriptionId,
-      metadata: {
-        organizationId: subscription.organizationId,
-        key: input.key,
-        quantity: input.quantity,
-      },
-    });
-    return { subscriptionId, key: input.key, quantity: input.quantity };
   },
 
   async createOverride(admin: PlatformAdmin, rawInput: CreateEntitlementOverrideInput) {

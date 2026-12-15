@@ -417,20 +417,32 @@ async function main(): Promise<void> {
     `got ${invite.status}: ${invite.text.slice(0, 160)}`,
   );
 
-  // ── Add-on + overrides ──────────────────────────────────────────────
-  const addon = await request(
+  // ── Overrides are the only per-customer adjustment (add-ons removed) ──
+  const addonGone = await request(
     "POST",
     `/api/admin/subscriptions/${subscription.id}/addons`,
     superadmin.cookie,
     { key: "members.max", quantity: 2 },
   );
-  check("set add-on +2 seats → 200", addon.status === 200, `got ${addon.status}`);
+  check("add-on endpoint gone → 404", addonGone.status === 404, `got ${addonGone.status}`);
+  const seatsOverride = await request("POST", "/api/admin/overrides", superadmin.cookie, {
+    organizationId: organization.id,
+    key: "members.max",
+    value: 5,
+    reason: "Probe: extra seats via override",
+  });
+  check("create seats override → 201", seatsOverride.status === 201, `got ${seatsOverride.status}`);
   row = await usageRow();
   check(
-    "effective seats = plan 2 + add-on 2 = 4 (source addon)",
-    row?.effective?.values?.["members.max"] === 4 &&
-      row?.effective?.sources?.["members.max"] === "addon",
+    "effective seats = override 5 (source override)",
+    row?.effective?.values?.["members.max"] === 5 &&
+      row?.effective?.sources?.["members.max"] === "override",
     JSON.stringify(row?.effective?.values?.["members.max"]),
+  );
+  await request(
+    "DELETE",
+    `/api/admin/overrides/${seatsOverride.json?.override?.id}`,
+    superadmin.cookie,
   );
 
   const override = await request("POST", "/api/admin/overrides", superadmin.cookie, {
@@ -514,7 +526,6 @@ async function main(): Promise<void> {
           "plan.created",
           "plan.published",
           "subscription.assigned",
-          "subscription.addon_set",
           "entitlement.override_created",
         ],
       },
@@ -523,12 +534,11 @@ async function main(): Promise<void> {
   });
   const actionSet = new Set(auditActions.map((a) => a.action));
   check(
-    "audit log has plan/subscription/add-on/override actions",
+    "audit log has plan/subscription/override actions",
     [
       "plan.created",
       "plan.published",
       "subscription.assigned",
-      "subscription.addon_set",
       "entitlement.override_created",
     ].every((a) => actionSet.has(a)),
     [...actionSet].join(","),
@@ -540,13 +550,6 @@ async function main(): Promise<void> {
 async function cleanup(): Promise<void> {
   for (const organizationId of cleanupOrganizationIds) {
     await prisma.entitlementOverride.deleteMany({ where: { organizationId } });
-    const subs = await prisma.subscription.findMany({
-      where: { organizationId },
-      select: { id: true },
-    });
-    for (const sub of subs) {
-      await prisma.subscriptionAddon.deleteMany({ where: { subscriptionId: sub.id } });
-    }
     await prisma.subscription.deleteMany({ where: { organizationId } });
     await prisma.workspace.deleteMany({ where: { organizationId } });
     await prisma.organization.deleteMany({ where: { id: organizationId } });

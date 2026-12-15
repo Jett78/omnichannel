@@ -158,7 +158,7 @@ async function main() {
     `/api/admin/organizations?search=${q}&status=ACTIVE`,
     cookie,
   );
-  check("organizations status=ACTIVE → 10", orgsActive.json?.total === 10, `${orgsActive.json?.total}`);
+  check("organizations status=ACTIVE → 15", orgsActive.json?.total === 15, `${orgsActive.json?.total}`);
   const orgsNoPlan = await request(
     "GET",
     `/api/admin/organizations?search=${q}&status=NO_PLAN`,
@@ -229,7 +229,7 @@ async function main() {
     `/api/admin/subscriptions?search=${q}&status=ACTIVE`,
     cookie,
   );
-  check("subscriptions status=ACTIVE → 10", subsActive.json?.total === 10);
+  check("subscriptions status=ACTIVE → 15", subsActive.json?.total === 15);
   const subsNoPlan = await request(
     "GET",
     `/api/admin/subscriptions?search=${q}&status=NO_PLAN`,

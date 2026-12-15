@@ -13,8 +13,9 @@
  *
  * Effective entitlements for an organization =
  *   current subscription's plan values
- *   + subscription add-on quantities (quantity keys only)
  *   → active EntitlementOverrides replace the value outright
+ *     (the only per-customer adjustment; add-ons were removed
+ *     2026-12-15 as confusing)
  *     (org-level first, then workspace-level when a workspaceId is
  *     given — the more specific override wins).
  *

@@ -188,10 +188,6 @@ export function UsageManager() {
                               <Badge variant="outline" className="ml-2">
                                 override
                               </Badge>
-                            ) : effective.sources[key] === "addon" ? (
-                              <Badge variant="outline" className="ml-2">
-                                +add-on
-                              </Badge>
                             ) : null}
                           </span>
                           <span className={over ? "text-destructive font-semibold" : "font-medium"}>
