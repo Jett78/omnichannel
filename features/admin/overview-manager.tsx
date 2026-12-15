@@ -200,7 +200,6 @@ export function OverviewManager() {
   ];
 
   const statusLabel: Record<string, string> = {
-    TRIALING: "Trialing",
     ACTIVE: "Active",
     PAST_DUE: "Past due",
     READ_ONLY: "Read-only",
@@ -428,9 +427,7 @@ export function OverviewManager() {
                         className={
                           entry.status === "ACTIVE"
                             ? "size-2 shrink-0 rounded-full bg-emerald-500"
-                            : entry.status === "TRIALING"
-                              ? "size-2 shrink-0 rounded-full bg-sky-500"
-                              : "size-2 shrink-0 rounded-full bg-amber-500"
+                            : "size-2 shrink-0 rounded-full bg-amber-500"
                         }
                       />
                       {statusLabel[entry.status] ?? entry.status}

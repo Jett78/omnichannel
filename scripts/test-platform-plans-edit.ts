@@ -93,7 +93,6 @@ async function main() {
   const created = await request("POST", "/api/admin/plans", cookie, {
     code,
     name: "Edit Probe",
-    trialDays: 0,
   });
   const planId = created.json?.plan?.id as string;
   check("create draft plan → 201", created.status === 201 && Boolean(planId));
@@ -119,7 +118,6 @@ async function main() {
     organizationId: organization.id,
     planId,
     billingInterval: "YEAR",
-    startTrial: false,
   });
   check(
     "assign probe plan → 201/200",
@@ -170,7 +168,6 @@ async function main() {
     organizationId: organization.id,
     planId,
     billingInterval: "YEAR",
-    startTrial: false,
   });
   check("assign archived plan rejected → 400", reassign.status === 400, `got ${reassign.status}`);
 

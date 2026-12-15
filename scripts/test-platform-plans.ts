@@ -13,7 +13,8 @@
  * Proves:
  *  - launch plans seeded/migrated with correct prices and limits;
  *  - draft plan create/edit/publish, published edit-in-place, clone v2;
- *  - assign Starter trial → effective entitlements; add-on raises a
+ *  - assign Starter (ACTIVE, no trial) → effective entitlements;
+ *    add-on raises a
  *    limit; override replaces a value; expired override ignored;
  *  - usage numbers from real rows; over-limit shown in the shadow
  *    report but NOTHING blocked (invite beyond the seat limit still
@@ -263,21 +264,23 @@ async function main(): Promise<void> {
   check("owner sets password → 200", reset.status === 200, `got ${reset.status}`);
   void owner;
 
-  // ── Assign Starter trial ────────────────────────────────────────────
+  // ── Assign Starter (no trial feature: ACTIVE immediately) ─────────
   const assign = await request("POST", "/api/admin/subscriptions", superadmin.cookie, {
     organizationId: organization.id,
     planId: starter.id,
     billingInterval: "YEAR",
+    // Legacy trial fields must be ignored (stripped by validation).
     startTrial: true,
   });
   const subscription = assign.json?.subscription;
   check(
-    "assign Starter trial → 201 TRIALING HARD (automatic default)",
+    "assign Starter → 201 ACTIVE HARD, period starts now, no trial",
     assign.status === 201 &&
-      subscription?.status === "TRIALING" &&
+      subscription?.status === "ACTIVE" &&
       subscription?.enforcementMode === "HARD" &&
-      Boolean(subscription?.trialEndsAt),
-    `got ${assign.status}`,
+      !("trialEndsAt" in (subscription ?? {})) &&
+      Boolean(subscription?.currentPeriodEnd),
+    `got ${assign.status} status=${subscription?.status}`,
   );
 
   async function usageRow() {

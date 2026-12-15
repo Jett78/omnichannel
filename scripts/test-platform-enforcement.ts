@@ -16,7 +16,7 @@
  *  - same org in SHADOW: the same actions succeed (nothing blocks);
  *  - AI quota override 0 on HARD: assistant blocked before any
  *    provider call; ai_reply run recorded as skipped, no message;
- *  - lifecycle: trial ended → PAST_DUE → READ_ONLY via the admin
+ *  - lifecycle: period ended → PAST_DUE → READ_ONLY via the admin
  *    sweep API; HARD read-only blocks outbound sends while inbound
  *    widget capture continues; SOFT read-only sends fine; aged
  *    read-only → SUSPENDED; non-admin lifecycle API → 404;
@@ -112,7 +112,6 @@ async function makeCustomer(
   superadminCookie: string,
   starterPlanId: string,
   label: string,
-  startTrial: boolean,
 ) {
   const orgRes = await request("POST", "/api/admin/organizations", superadminCookie, {
     name: `Probe Enforcement ${label} ${runId}`,
@@ -148,7 +147,6 @@ async function makeCustomer(
     organizationId: organization.id,
     planId: starterPlanId,
     billingInterval: "YEAR",
-    startTrial,
   });
   const subscription = assign.json?.subscription;
   if (!subscription?.id) throw new Error(`assign failed: ${assign.status}`);
@@ -179,7 +177,7 @@ async function main(): Promise<void> {
   check("starter plan exists", Boolean(starter?.id));
 
   // ── Starter HARD: structural blocks ────────────────────────────────
-  const a = await makeCustomer(superadmin.cookie, starter.id, "a", false);
+  const a = await makeCustomer(superadmin.cookie, starter.id, "a");
   check(
     "new subscription defaults to HARD (automatic enforcement)",
     a.subscription.enforcementMode === "HARD",
@@ -521,7 +519,7 @@ async function main(): Promise<void> {
   );
 
   // ── Lifecycle ──────────────────────────────────────────────────────
-  const b = await makeCustomer(superadmin.cookie, starter.id, "b", true);
+  const b = await makeCustomer(superadmin.cookie, starter.id, "b");
   await setMode(superadmin.cookie, b.subscription.id, "HARD");
   const ownerB = await signIn(b.ownerEmail, PASSWORD);
 
@@ -552,7 +550,7 @@ async function main(): Promise<void> {
   const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
   await prisma.subscription.update({
     where: { id: b.subscription.id },
-    data: { trialEndsAt: yesterday, currentPeriodEnd: yesterday },
+    data: { currentPeriodEnd: yesterday },
   });
   const sweep1 = await request(
     "POST",
@@ -565,7 +563,7 @@ async function main(): Promise<void> {
   );
   let subB = await prisma.subscription.findUnique({ where: { id: b.subscription.id } });
   check(
-    "lifecycle: trial ended → PAST_DUE with grace stamp",
+    "lifecycle: period ended → PAST_DUE with grace stamp",
     sweep1.status === 200 &&
       t1.some((t: any) => t.to === "PAST_DUE") &&
       subB?.status === "PAST_DUE" &&
@@ -724,7 +722,7 @@ async function main(): Promise<void> {
           data: { organizationId: migOrg.id, planId: starter.id, status: "ACTIVE", enforcementMode: "SHADOW" },
         }),
         prisma.subscription.create({
-          data: { organizationId: migOrg.id, planId: starter.id, status: "TRIALING", enforcementMode: "SOFT" },
+          data: { organizationId: migOrg.id, planId: starter.id, status: "PAST_DUE", enforcementMode: "SOFT" },
         }),
         prisma.subscription.create({
           data: { organizationId: migOrg.id, planId: internal.id, status: "ACTIVE", enforcementMode: "SHADOW" },

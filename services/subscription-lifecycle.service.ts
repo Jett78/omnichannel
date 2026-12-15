@@ -11,7 +11,6 @@ import { runBillingSweep } from "@/services/billing.service";
  * Transitions (evaluated in sequence per subscription, so a
  * subscription neglected across several windows lands in the correct
  * state in one run):
- *   TRIALING  trialEndsAt < now        → PAST_DUE  (grace = trialEndsAt + 7d)
  *   ACTIVE    currentPeriodEnd < now   → PAST_DUE  (grace = periodEnd + 7d)
  *   PAST_DUE  graceEndsAt < now        → READ_ONLY
  *   READ_ONLY statusChangedAt + 14d    → SUSPENDED
@@ -45,7 +44,6 @@ interface SubscriptionRow {
   id: string;
   organizationId: string;
   status: string;
-  trialEndsAt: Date | null;
   currentPeriodEnd: Date | null;
   graceEndsAt: Date | null;
   statusChangedAt: Date;
@@ -144,7 +142,7 @@ export async function runLifecycleSweep(
   const billing = await runBillingSweep(now);
   const candidates = await prisma.subscription.findMany({
     where: {
-      status: { in: ["TRIALING", "ACTIVE", "PAST_DUE", "READ_ONLY"] },
+      status: { in: ["ACTIVE", "PAST_DUE", "READ_ONLY"] },
       // Soft-deleted organizations: no transitions, no owner emails.
       organization: { deletedAt: null },
     },
@@ -152,7 +150,6 @@ export async function runLifecycleSweep(
       id: true,
       organizationId: true,
       status: true,
-      trialEndsAt: true,
       currentPeriodEnd: true,
       graceEndsAt: true,
       statusChangedAt: true,
@@ -175,10 +172,7 @@ export async function runLifecycleSweep(
     });
     if (newest?.id !== sub.id) continue;
 
-    if (sub.status === "TRIALING" && sub.trialEndsAt && sub.trialEndsAt < now) {
-      const graceEndsAt = new Date(sub.trialEndsAt.getTime() + GRACE_DAYS * DAY_MS);
-      await transition(sub, "PAST_DUE", now, graceEndsAt, "trial_ended", transitions);
-    } else if (
+    if (
       sub.status === "ACTIVE" &&
       sub.currentPeriodEnd &&
       sub.currentPeriodEnd < now

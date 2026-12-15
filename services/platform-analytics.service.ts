@@ -289,7 +289,6 @@ export const platformAnalyticsService = {
       statusCounts.set(sub.status, (statusCounts.get(sub.status) ?? 0) + 1);
     }
     const statusOrder: SubscriptionStatus[] = [
-      "TRIALING",
       "ACTIVE",
       "PAST_DUE",
       "READ_ONLY",

@@ -10,8 +10,8 @@
  * Base URL override: PLATFORM_BILLING_TEST_BASE_URL
  *
  * Proves:
- *  - trial org renewal invoice (Rs 24,000) paid manually → PAID,
- *    subscription ACTIVE, trial cleared, ~1 year period;
+ *  - renewal invoice (Rs 24,000) paid manually → PAID,
+ *    subscription ACTIVE, ~1 year period;
  *  - partial payment keeps invoice OPEN with no extension; paying
  *    the remainder extends from the previous period end;
  *  - upgrade proration quote math + paying the upgrade invoice
@@ -110,7 +110,6 @@ async function makeCustomer(
   superadminCookie: string,
   planId: string,
   label: string,
-  startTrial: boolean,
 ) {
   const orgRes = await request("POST", "/api/admin/organizations", superadminCookie, {
     name: `Probe Billing ${label} ${runId}`,
@@ -146,7 +145,6 @@ async function makeCustomer(
     organizationId: organization.id,
     planId,
     billingInterval: "YEAR",
-    startTrial,
   });
   const subscription = assign.json?.subscription;
   if (!subscription?.id) throw new Error(`assign failed: ${assign.status}`);
@@ -175,58 +173,57 @@ async function main(): Promise<void> {
   const pro = plans.find((p) => p.code === "pro" && p.version === 1);
   check("starter + pro plans exist", Boolean(starter?.id && pro?.id));
 
-  // ── Trial → renewal invoice → manual payment → ACTIVE ─────────────
-  const trial = await makeCustomer(admin, starter.id, "trial", true);
+  // ── Renewal invoice → manual payment → ACTIVE ─────────────────────
+  const renewalOrg = await makeCustomer(admin, starter.id, "renewal");
   const renewal = await request(
     "POST",
     "/api/admin/billing/invoices/generate-renewal",
     admin,
-    { subscriptionId: trial.subscription.id },
+    { subscriptionId: renewalOrg.subscription.id },
   );
-  const trialInvoice = renewal.json?.invoice;
+  const renewalInvoice = renewal.json?.invoice;
   check(
     "renewal invoice OPEN Rs 24,000 with INV number",
     renewal.status === 201 &&
-      trialInvoice?.status === "OPEN" &&
-      trialInvoice?.total === 24000 &&
-      /^INV-\d{4}-\d{4}$/.test(trialInvoice?.number ?? ""),
+      renewalInvoice?.status === "OPEN" &&
+      renewalInvoice?.total === 24000 &&
+      /^INV-\d{4}-\d{4}$/.test(renewalInvoice?.number ?? ""),
     `got ${renewal.status}: ${renewal.text.slice(0, 200)}`,
   );
 
-  const payTrial = await request(
+  const payRenewal = await request(
     "POST",
-    `/api/admin/billing/invoices/${trialInvoice.id}/payments`,
+    `/api/admin/billing/invoices/${renewalInvoice.id}/payments`,
     admin,
     { amount: 24000, method: "MANUAL_BANK", providerRef: `probe-${runId}` },
   );
   check(
     "record full payment → invoice PAID",
-    payTrial.status === 201 && payTrial.json?.invoice?.status === "PAID",
-    `got ${payTrial.status}: ${payTrial.text.slice(0, 200)}`,
+    payRenewal.status === 201 && payRenewal.json?.invoice?.status === "PAID",
+    `got ${payRenewal.status}: ${payRenewal.text.slice(0, 200)}`,
   );
-  const trialSub = await currentSubscription(trial.organization.id);
-  const trialPeriodDays =
-    trialSub?.currentPeriodStart && trialSub?.currentPeriodEnd
-      ? (trialSub.currentPeriodEnd.getTime() - trialSub.currentPeriodStart.getTime()) / DAY_MS
+  const renewalSub = await currentSubscription(renewalOrg.organization.id);
+  const renewalPeriodDays =
+    renewalSub?.currentPeriodStart && renewalSub?.currentPeriodEnd
+      ? (renewalSub.currentPeriodEnd.getTime() - renewalSub.currentPeriodStart.getTime()) / DAY_MS
       : 0;
   check(
-    "subscription ACTIVE, trial cleared, ~1 year period",
-    trialSub?.status === "ACTIVE" &&
-      trialSub?.trialEndsAt === null &&
-      trialPeriodDays >= 364 &&
-      trialPeriodDays <= 367,
-    `status=${trialSub?.status} trialEndsAt=${trialSub?.trialEndsAt} days=${trialPeriodDays}`,
+    "subscription ACTIVE, ~1 year period",
+    renewalSub?.status === "ACTIVE" &&
+      renewalPeriodDays >= 364 &&
+      renewalPeriodDays <= 367,
+    `status=${renewalSub?.status} days=${renewalPeriodDays}`,
   );
 
   const voidPaid = await request(
     "POST",
-    `/api/admin/billing/invoices/${trialInvoice.id}/void`,
+    `/api/admin/billing/invoices/${renewalInvoice.id}/void`,
     admin,
   );
   check("PAID invoice cannot be voided → 400", voidPaid.status === 400, `got ${voidPaid.status}`);
 
   // ── Partial payment: no extension until fully paid ────────────────
-  const partial = await makeCustomer(admin, starter.id, "partial", false);
+  const partial = await makeCustomer(admin, starter.id, "partial");
   const beforePartial = await currentSubscription(partial.organization.id);
   const partialInvoiceRes = await request(
     "POST",
@@ -273,7 +270,7 @@ async function main(): Promise<void> {
   );
 
   // ── Upgrade proration ─────────────────────────────────────────────
-  const upgrade = await makeCustomer(admin, starter.id, "upgrade", false);
+  const upgrade = await makeCustomer(admin, starter.id, "upgrade");
   const now = Date.now();
   await prisma.subscription.update({
     where: { id: upgrade.subscription.id },
@@ -332,7 +329,7 @@ async function main(): Promise<void> {
   );
 
   // ── Scheduled downgrade applied by lifecycle sweep ────────────────
-  const downgrade = await makeCustomer(admin, pro.id, "downgrade", false);
+  const downgrade = await makeCustomer(admin, pro.id, "downgrade");
   const scheduleRes = await request("POST", "/api/admin/billing/plan-change", admin, {
     subscriptionId: downgrade.subscription.id,
     planId: starter.id,
@@ -401,7 +398,7 @@ async function main(): Promise<void> {
   );
 
   // ── Customer upgrade request flow ─────────────────────────────────
-  const requester = await makeCustomer(admin, starter.id, "request", false);
+  const requester = await makeCustomer(admin, starter.id, "request");
   const ownerReq = await signIn(requester.ownerEmail, PASSWORD);
   check("requester owner sign-in → 200", ownerReq.status === 200);
   const createReq = await request(
@@ -462,7 +459,7 @@ async function main(): Promise<void> {
     `got ${approveRes.status}: ${approveRes.text.slice(0, 200)}`,
   );
 
-  const rejecter = await makeCustomer(admin, starter.id, "reject", false);
+  const rejecter = await makeCustomer(admin, starter.id, "reject");
   const ownerRej = await signIn(rejecter.ownerEmail, PASSWORD);
   check("rejecter owner sign-in → 200", ownerRej.status === 200, `got ${ownerRej.status}`);
   const createRej = await request(
@@ -488,7 +485,7 @@ async function main(): Promise<void> {
   // ── Isolation + guards ────────────────────────────────────────────
   const foreignInvoice = await request(
     "GET",
-    `/api/workspaces/${requester.workspace.id}/billing/invoices/${trialInvoice.id}`,
+    `/api/workspaces/${requester.workspace.id}/billing/invoices/${renewalInvoice.id}`,
     ownerReq.cookie,
   );
   check(

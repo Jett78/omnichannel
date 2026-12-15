@@ -93,8 +93,8 @@ void (async () => {
   }
 })();
 
-// Subscription lifecycle (Phase D): daily sweep moving trials and
-// unpaid subscriptions through PAST_DUE → READ_ONLY → SUSPENDED.
+// Subscription lifecycle (Phase D): daily sweep moving unpaid
+// subscriptions through PAST_DUE → READ_ONLY → SUSPENDED.
 // upsertJobScheduler is idempotent across worker restarts.
 void (async () => {
   try {

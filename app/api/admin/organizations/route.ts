@@ -9,7 +9,6 @@ import { platformProvisioningService } from "@/services/platform-provisioning.se
 const STATUSES = [
   "ALL",
   "ACTIVE",
-  "TRIALING",
   "PAST_DUE",
   "READ_ONLY",
   "SUSPENDED",

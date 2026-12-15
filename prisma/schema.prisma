@@ -921,6 +921,9 @@ enum BillingInterval {
   YEAR
 }
 
+// TRIALING is legacy (trial feature removed 2026-12-15): kept because
+// removing a Postgres enum value requires recreating the type; no code
+// path creates it and the remove-trial migration converts existing rows.
 enum SubscriptionStatus {
   TRIALING
   ACTIVE
@@ -943,7 +946,6 @@ model Plan {
   name        String
   description String?
   status      PlanStatus @default(DRAFT)
-  trialDays   Int        @default(0)
   isPublic    Boolean    @default(true)
   sortOrder   Int        @default(0)
   createdAt   DateTime   @default(now())
@@ -1003,7 +1005,6 @@ model Subscription {
   enforcementMode    EnforcementMode    @default(HARD)
   currentPeriodStart DateTime?
   currentPeriodEnd   DateTime?
-  trialEndsAt        DateTime?
   cancelAtPeriodEnd  Boolean            @default(false)
   /** Phase D lifecycle: when `status` last changed (drives READ_ONLY → SUSPENDED). */
   statusChangedAt    DateTime           @default(now())

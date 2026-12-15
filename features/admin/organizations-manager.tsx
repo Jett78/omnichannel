@@ -560,7 +560,6 @@ export function OrganizationsManager() {
             {[
               "ALL",
               "ACTIVE",
-              "TRIALING",
               "PAST_DUE",
               "READ_ONLY",
               "SUSPENDED",

@@ -128,7 +128,6 @@ async function subscriptionRowsForOrganizations(
             enforcementMode: subscription.enforcementMode,
             currentPeriodStart: subscription.currentPeriodStart,
             currentPeriodEnd: subscription.currentPeriodEnd,
-            trialEndsAt: subscription.trialEndsAt,
             cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
             pendingPlanId: subscription.pendingPlanId,
             pendingInterval: subscription.pendingInterval,
@@ -178,7 +177,6 @@ export const platformPlansService = {
       name: plan.name,
       description: plan.description,
       status: plan.status,
-      trialDays: plan.trialDays,
       isPublic: plan.isPublic,
       sortOrder: plan.sortOrder,
       prices: plan.prices.map((p) => ({
@@ -247,7 +245,6 @@ export const platformPlansService = {
         name: input.name,
         description: input.description ?? null,
         status: "DRAFT",
-        trialDays: input.trialDays,
         isPublic: input.isPublic,
         sortOrder: input.sortOrder,
         prices: { create: prices },
@@ -286,8 +283,6 @@ export const platformPlansService = {
     if (input.name !== undefined && input.name !== plan.name) changed.push("name");
     if (input.description !== undefined && input.description !== plan.description)
       changed.push("description");
-    if (input.trialDays !== undefined && input.trialDays !== plan.trialDays)
-      changed.push("trialDays");
     if (input.isPublic !== undefined && input.isPublic !== plan.isPublic) changed.push("isPublic");
     if (input.sortOrder !== undefined && input.sortOrder !== plan.sortOrder)
       changed.push("sortOrder");
@@ -320,7 +315,6 @@ export const platformPlansService = {
         data: {
           name: input.name,
           description: input.description,
-          trialDays: input.trialDays,
           isPublic: input.isPublic,
           sortOrder: input.sortOrder,
         },
@@ -510,9 +504,8 @@ export const platformPlansService = {
 
   /**
    * Assign (or change) an organization's plan. The previous current
-   * subscription is CANCELLED and a new row created, preserving
-   * history. Trial: startTrial uses the plan's trialDays unless an
-   * explicit trialEndsAt is given.
+   * subscription is CANCELLED and a new ACTIVE row created with the
+   * paid period starting now, preserving history.
    */
   async assignSubscription(admin: PlatformAdmin, rawInput: AssignSubscriptionInput) {
     const input = assignSubscriptionSchema.parse(rawInput);
@@ -534,17 +527,11 @@ export const platformPlansService = {
     }
 
     const now = new Date();
-    const trialEndsAt = input.startTrial
-      ? input.trialEndsAt
-        ? new Date(input.trialEndsAt)
-        : new Date(now.getTime() + plan.trialDays * 24 * 60 * 60 * 1000)
-      : null;
     const periodEnd = input.currentPeriodEnd
       ? new Date(input.currentPeriodEnd)
-      : (trialEndsAt ??
-        new Date(
+      : new Date(
           now.getTime() + (input.billingInterval === "YEAR" ? 365 : 30) * 24 * 60 * 60 * 1000,
-        ));
+        );
 
     const subscription = await prisma.$transaction(async (tx) => {
       const previous = await tx.subscription.findFirst({
@@ -561,12 +548,11 @@ export const platformPlansService = {
         data: {
           organizationId: organization.id,
           planId: plan.id,
-          status: input.startTrial ? "TRIALING" : "ACTIVE",
+          status: "ACTIVE",
           billingInterval: input.billingInterval,
           enforcementMode: input.enforcementMode,
           currentPeriodStart: now,
           currentPeriodEnd: periodEnd,
-          trialEndsAt,
         },
         include: { plan: { select: { id: true, code: true, version: true, name: true } } },
       });
@@ -610,7 +596,7 @@ export const platformPlansService = {
               graceEndsAt:
                 input.status === "PAST_DUE"
                   ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-                  : input.status === "ACTIVE" || input.status === "TRIALING"
+                  : input.status === "ACTIVE"
                     ? null
                     : undefined,
             }
@@ -622,12 +608,6 @@ export const platformPlansService = {
             : input.currentPeriodEnd === null
               ? null
               : new Date(input.currentPeriodEnd),
-        trialEndsAt:
-          input.trialEndsAt === undefined
-            ? undefined
-            : input.trialEndsAt === null
-              ? null
-              : new Date(input.trialEndsAt),
         cancelAtPeriodEnd: input.cancelAtPeriodEnd,
       },
     });

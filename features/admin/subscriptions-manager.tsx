@@ -34,7 +34,6 @@ export interface AdminSubscriptionRow {
     billingInterval: string;
     enforcementMode: string;
     currentPeriodEndLabel: string | null;
-    trialEndsAtLabel: string | null;
     pendingPlanId: string | null;
     pendingInterval: string | null;
     addons: { key: string; quantity: number }[];
@@ -65,7 +64,6 @@ export interface PublishedPlanOption {
   code: string;
   version: number;
   name: string;
-  trialDays: number;
   prices: { interval: string; amount: number }[];
 }
 
@@ -79,16 +77,14 @@ interface PlanChangeQuote {
 }
 
 const selectClass = "border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm";
-const STATUSES = ["TRIALING", "ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "CANCELLED"];
+const STATUSES = ["ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "CANCELLED"];
 
 function statusBadgeVariant(status: string) {
   return status === "ACTIVE"
     ? ("success" as const)
-    : status === "TRIALING"
-      ? ("info" as const)
-      : status === "CANCELLED"
-        ? ("muted" as const)
-        : ("warning" as const);
+    : status === "CANCELLED"
+      ? ("muted" as const)
+      : ("warning" as const);
 }
 
 function usageLabel(usage: number, limit: number | boolean | null) {
@@ -105,7 +101,6 @@ export interface AdminSubscriptionSummaryApiRow {
     billingInterval: string;
     enforcementMode: string;
     currentPeriodEnd: string | Date | null;
-    trialEndsAt: string | Date | null;
     pendingPlanId: string | null;
     pendingInterval: string | null;
     addons: { key: string; quantity: number }[];
@@ -146,7 +141,6 @@ export function toSubscriptionSummaryRow(
           billingInterval: row.subscription.billingInterval,
           enforcementMode: row.subscription.enforcementMode,
           currentPeriodEndLabel: label(row.subscription.currentPeriodEnd),
-          trialEndsAtLabel: label(row.subscription.trialEndsAt),
           pendingPlanId: row.subscription.pendingPlanId,
           pendingInterval: row.subscription.pendingInterval,
           addons: row.subscription.addons,
@@ -181,7 +175,7 @@ export function SubscriptionsTable() {
   const [lifecycleResult, setLifecycleResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const filters = ["ALL", "TRIALING", "ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "NO_PLAN"];
+  const filters = ["ALL", "ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "NO_PLAN"];
 
   // SERVER-paginated (20/page): search + status filter run in the
   // database; usage is computed for the page's organizations only.
@@ -254,7 +248,7 @@ export function SubscriptionsTable() {
           Run lifecycle check
         </Button>
         <p className="text-muted-foreground text-sm">
-          Moves expired trials/periods to past-due, then read-only, then suspended. Also runs daily
+          Moves expired periods to past-due, then read-only, then suspended. Also runs daily
           in the worker.
         </p>
       </div>
@@ -347,7 +341,7 @@ export function SubscriptionsTable() {
                   <th className="px-3 py-2.5 font-medium">Plan</th>
                   <th className="px-3 py-2.5 font-medium">Status</th>
                   <th className="px-3 py-2.5 font-medium">Enforcement</th>
-                  <th className="px-3 py-2.5 font-medium">Period / trial end</th>
+                  <th className="px-3 py-2.5 font-medium">Period end</th>
                   <th className="px-3 py-2.5 font-medium">Usage</th>
                   <th className="px-3 py-2.5 font-medium">Billing</th>
                   <th className="px-3 py-2.5" aria-label="Open" />
@@ -406,9 +400,7 @@ export function SubscriptionsTable() {
                         {sub ? <Badge variant="muted">{sub.enforcementMode}</Badge> : "—"}
                       </td>
                       <td className="text-muted-foreground px-3 py-3 whitespace-nowrap tabular-nums">
-                        {sub?.trialEndsAtLabel
-                          ? `Trial ${sub.trialEndsAtLabel}`
-                          : (sub?.currentPeriodEndLabel ?? "—")}
+                        {sub?.currentPeriodEndLabel ?? "—"}
                       </td>
                       <td className="text-muted-foreground px-3 py-3 whitespace-nowrap tabular-nums">
                         {usageLabel(row.usageSummary.seats, row.usageSummary.seatsLimit)} seats ·{" "}
@@ -477,7 +469,7 @@ export function SubscriptionDetailManager({
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [assignDrafts, setAssignDrafts] = useState<
-    Record<string, { planId: string; billingInterval: string; startTrial: boolean }>
+    Record<string, { planId: string; billingInterval: string }>
   >({});
   const [addonDrafts, setAddonDrafts] = useState<Record<string, { key: string; quantity: string }>>(
     {},
@@ -509,7 +501,6 @@ export function SubscriptionDetailManager({
       assignDrafts[orgId] ?? {
         planId: publishedPlans[0]?.id ?? "",
         billingInterval: "YEAR",
-        startTrial: false,
       }
     );
   }
@@ -522,7 +513,6 @@ export function SubscriptionDetailManager({
         organizationId: orgId,
         planId: draft.planId,
         billingInterval: draft.billingInterval,
-        startTrial: draft.startTrial,
       }),
     );
   }
@@ -572,7 +562,6 @@ export function SubscriptionDetailManager({
           <CardDescription>
             {sub
               ? [
-                  sub.trialEndsAtLabel ? `Trial ends ${sub.trialEndsAtLabel}` : null,
                   sub.currentPeriodEndLabel ? `Period ends ${sub.currentPeriodEndLabel}` : null,
                   sub.enforcementMode === "SHADOW"
                     ? "Shadow mode: usage is tracked, nothing is blocked."
@@ -603,8 +592,7 @@ export function SubscriptionDetailManager({
               >
                 {publishedPlans.map((plan) => (
                   <option key={plan.id} value={plan.id}>
-                    {plan.name} ({plan.code} v{plan.version}
-                    {plan.trialDays > 0 ? `, ${plan.trialDays}-day trial` : ""})
+                    {plan.name} ({plan.code} v{plan.version})
                   </option>
                 ))}
               </select>
@@ -626,19 +614,6 @@ export function SubscriptionDetailManager({
                 <option value="MONTH">Monthly</option>
               </select>
             </div>
-            <label className="flex h-9 items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={draft.startTrial}
-                onChange={(e) =>
-                  setAssignDrafts({
-                    ...assignDrafts,
-                    [org.id]: { ...draft, startTrial: e.target.checked },
-                  })
-                }
-              />
-              Start trial
-            </label>
             <Button type="submit" disabled={pending === `assign-${org.id}`}>
               {sub ? "Change plan" : "Assign plan"}
             </Button>

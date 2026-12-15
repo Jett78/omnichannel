@@ -30,7 +30,6 @@ export interface LaunchPlan {
   version: number;
   name: string;
   description: string;
-  trialDays: number;
   isPublic: boolean;
   sortOrder: number;
   prices: LaunchPlanPrice[];
@@ -60,7 +59,6 @@ export const LAUNCH_PLANS: LaunchPlan[] = [
     version: 1,
     name: "Starter",
     description: "Shared inbox for a small team getting started.",
-    trialDays: 7,
     isPublic: true,
     sortOrder: 1,
     prices: [
@@ -102,7 +100,6 @@ export const LAUNCH_PLANS: LaunchPlan[] = [
     version: 1,
     name: "Pro",
     description: "For growing teams that need integrations and full history.",
-    trialDays: 7,
     isPublic: true,
     sortOrder: 2,
     prices: [
@@ -144,7 +141,6 @@ export const LAUNCH_PLANS: LaunchPlan[] = [
     version: 1,
     name: "Growth",
     description: "Store-grounded AI replies and room to scale.",
-    trialDays: 7,
     isPublic: true,
     sortOrder: 3,
     prices: [
@@ -174,7 +170,6 @@ export const LAUNCH_PLANS: LaunchPlan[] = [
     version: 1,
     name: "Internal",
     description: "Nepal Tech internal / testing — unlimited, not sold.",
-    trialDays: 0,
     isPublic: false,
     sortOrder: 99,
     prices: [

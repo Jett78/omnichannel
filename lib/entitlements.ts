@@ -28,7 +28,6 @@ export interface EffectiveEntitlements {
     enforcementMode: string;
     currentPeriodStart: Date | null;
     currentPeriodEnd: Date | null;
-    trialEndsAt: Date | null;
     cancelAtPeriodEnd: boolean;
     pendingPlanId: string | null;
     pendingInterval: string | null;
@@ -115,7 +114,6 @@ function computeEffectiveEntitlements(
           enforcementMode: subscription.enforcementMode,
           currentPeriodStart: subscription.currentPeriodStart,
           currentPeriodEnd: subscription.currentPeriodEnd,
-          trialEndsAt: subscription.trialEndsAt,
           cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
           pendingPlanId: subscription.pendingPlanId,
           pendingInterval: subscription.pendingInterval,

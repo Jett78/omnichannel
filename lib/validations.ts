@@ -510,7 +510,6 @@ export const createPlanSchema = z.object({
     .max(40),
   name: z.string().trim().min(2).max(60),
   description: z.string().trim().max(300).optional(),
-  trialDays: z.number().int().min(0).max(90).default(0),
   isPublic: z.boolean().default(true),
   sortOrder: z.number().int().min(0).max(1000).default(0),
   /** Clone entitlements/prices from this plan id; omit for registry defaults. */
@@ -521,7 +520,6 @@ export type CreatePlanInput = z.infer<typeof createPlanSchema>;
 export const updatePlanSchema = z.object({
   name: z.string().trim().min(2).max(60).optional(),
   description: z.string().trim().max(300).nullable().optional(),
-  trialDays: z.number().int().min(0).max(90).optional(),
   isPublic: z.boolean().optional(),
   sortOrder: z.number().int().min(0).max(1000).optional(),
   prices: z.array(planPriceInputSchema).max(4).optional(),
@@ -537,9 +535,6 @@ export const assignSubscriptionSchema = z.object({
   organizationId: z.string().min(1),
   planId: z.string().min(1),
   billingInterval: z.enum(["MONTH", "YEAR"]).default("YEAR"),
-  /** Start as TRIALING using the plan's trialDays (or trialEndsAt override). */
-  startTrial: z.boolean().default(false),
-  trialEndsAt: z.iso.datetime().optional(),
   currentPeriodEnd: z.iso.datetime().optional(),
   enforcementMode: z.enum(["SHADOW", "SOFT", "HARD"]).default("HARD"),
 });
@@ -547,11 +542,10 @@ export type AssignSubscriptionInput = z.infer<typeof assignSubscriptionSchema>;
 
 export const updateSubscriptionSchema = z.object({
   status: z
-    .enum(["TRIALING", "ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "CANCELLED"])
+    .enum(["ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "CANCELLED"])
     .optional(),
   enforcementMode: z.enum(["SHADOW", "SOFT", "HARD"]).optional(),
   currentPeriodEnd: z.iso.datetime().nullable().optional(),
-  trialEndsAt: z.iso.datetime().nullable().optional(),
   cancelAtPeriodEnd: z.boolean().optional(),
 });
 export type UpdateSubscriptionInput = z.infer<typeof updateSubscriptionSchema>;

@@ -50,12 +50,8 @@ export function PlanUsage({
   billing?: PlanUsageBilling | null;
 }) {
   const subscription = effective.subscription;
-  const renewalLabel = subscription
-    ? subscription.status === "TRIALING" && subscription.trialEndsAt
-      ? `Trial ends ${dateLabel(subscription.trialEndsAt)}`
-      : subscription.currentPeriodEnd
-        ? `Renews ${dateLabel(subscription.currentPeriodEnd)}`
-        : null
+  const renewalLabel = subscription?.currentPeriodEnd
+    ? `Renews ${dateLabel(subscription.currentPeriodEnd)}`
     : null;
 
   return (

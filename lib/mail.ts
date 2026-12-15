@@ -128,7 +128,6 @@ export async function sendSetPasswordEmail(to: string, url: string, name: string
 }
 
 export type SubscriptionLifecycleNotice =
-  | "trial_ended"
   | "past_due"
   | "read_only"
   | "suspended";
@@ -152,10 +151,6 @@ export async function sendSubscriptionLifecycleEmail(
       })
     : null;
   const copy: Record<SubscriptionLifecycleNotice, { subject: string; text: string }> = {
-    trial_ended: {
-      subject: "Your Unified Inbox trial has ended",
-      text: `The trial for ${organizationName} has ended. Your account keeps full access during the grace period${graceDate ? ` until ${graceDate}` : ""} — contact Nepal Tech to choose a plan and keep everything running.`,
-    },
     past_due: {
       subject: "Your Unified Inbox payment is overdue",
       text: `Payment for ${organizationName} is overdue. Your account keeps full access during the grace period${graceDate ? ` until ${graceDate}` : ""} — contact Nepal Tech to renew before access becomes read-only.`,

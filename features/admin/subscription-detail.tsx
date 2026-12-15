@@ -50,7 +50,6 @@ interface SubscriptionDetailData {
         enforcementMode: string;
         currentPeriodStart: string | null;
         currentPeriodEnd: string | null;
-        trialEndsAt: string | null;
         pendingPlanId: string | null;
         pendingInterval: string | null;
         addons: { key: string; quantity: number }[];
@@ -102,7 +101,6 @@ interface SubscriptionDetailData {
   plans: Array<
     PlanSummary & {
       status: string;
-      trialDays: number;
       prices: { interval: string; amount: number }[];
     }
   >;
@@ -240,12 +238,6 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
               </dd>
             </div>
             <div>
-              <dt className="text-muted-foreground text-xs">Trial ends</dt>
-              <dd className="mt-0.5 font-medium tabular-nums">
-                {dateLabel(sub.trialEndsAt) ?? "—"}
-              </dd>
-            </div>
-            <div>
               <dt className="text-muted-foreground text-xs">Grace ends</dt>
               <dd className="mt-0.5 font-medium tabular-nums">
                 {dateLabel(effective.subscription?.graceEndsAt ?? null) ?? "—"}
@@ -320,7 +312,6 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
                 billingInterval: sub.billingInterval,
                 enforcementMode: sub.enforcementMode,
                 currentPeriodEndLabel: dateLabel(sub.currentPeriodEnd),
-                trialEndsAtLabel: dateLabel(sub.trialEndsAt),
                 pendingPlanId: sub.pendingPlanId,
                 pendingInterval: sub.pendingInterval,
                 addons: sub.addons,
@@ -342,7 +333,6 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
             code: plan.code,
             version: plan.version,
             name: plan.name,
-            trialDays: plan.trialDays,
             prices: plan.prices.map((price) => ({
               interval: price.interval,
               amount: price.amount,

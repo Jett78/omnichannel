@@ -37,7 +37,6 @@ export interface AdminPlanRow {
   name: string;
   description: string | null;
   status: string;
-  trialDays: number;
   isPublic: boolean;
   sortOrder: number;
   prices: { interval: string; currency: string; amount: number; compareAtAmount: number | null }[];
@@ -72,7 +71,6 @@ export function PlansManager() {
   const [draft, setDraft] = useState<{
     name: string;
     description: string;
-    trialDays: string;
     sortOrder: string;
     isPublic: boolean;
     yearAmount: string;
@@ -116,7 +114,6 @@ export function PlansManager() {
     setDraft({
       name: plan.name,
       description: plan.description ?? "",
-      trialDays: String(plan.trialDays),
       sortOrder: String(plan.sortOrder),
       isPublic: plan.isPublic,
       yearAmount: String(year?.amount ?? 0),
@@ -133,7 +130,6 @@ export function PlansManager() {
       adminFetch(`/api/admin/plans/${plan.id}`, "PATCH", {
         name: draft.name,
         description: draft.description.trim() || null,
-        trialDays: Number(draft.trialDays) || 0,
         sortOrder: Number(draft.sortOrder) || 0,
         isPublic: draft.isPublic,
         prices: [
@@ -320,7 +316,8 @@ export function PlansManager() {
             <span className="text-muted-foreground ml-auto text-sm">
               {year ? `${formatNpr(year.amount)}/year` : ""}
               {month ? ` · ${formatNpr(month.amount)}/month` : ""}
-              {plan.trialDays > 0 ? ` · ${plan.trialDays}-day trial` : ""} · {plan.subscriberCount}{" "}
+              {" · "}
+              {plan.subscriberCount}{" "}
               subscriber{plan.subscriberCount === 1 ? "" : "s"}
             </span>
           </div>
@@ -379,7 +376,6 @@ export function PlansManager() {
                       adminFetch("/api/admin/plans", "POST", {
                         code: plan.code,
                         name: plan.name,
-                        trialDays: plan.trialDays,
                         isPublic: plan.isPublic,
                         sortOrder: plan.sortOrder,
                         cloneFromPlanId: plan.id,
@@ -462,18 +458,6 @@ export function PlansManager() {
                     maxLength={300}
                     placeholder="Shown with the plan"
                     onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                  />
-                </div>
-                <div className="w-32">
-                  <Label htmlFor={`edit-trial-${plan.id}`}>Trial days</Label>
-                  <Input
-                    id={`edit-trial-${plan.id}`}
-                    className="mt-1.5"
-                    type="number"
-                    min={0}
-                    max={90}
-                    value={draft.trialDays}
-                    onChange={(e) => setDraft({ ...draft, trialDays: e.target.value })}
                   />
                 </div>
                 <div className="w-40">

@@ -43,8 +43,7 @@ import type { BillingInterval, Prisma } from "@/generated/prisma/client";
  *    subscription; extension/plan-switch happens only when the
  *    invoice is fully paid.
  *  - Paying early extends from the previous period end, not the
- *    payment date (no paid days are lost). Converting a trial
- *    starts the paid period at payment time.
+ *    payment date (no paid days are lost).
  *  - Upgrades apply immediately on payment of a proration invoice;
  *    downgrades are scheduled (pendingPlanId) and applied by the
  *    lifecycle sweep at period end with a fresh renewal invoice.
@@ -284,9 +283,8 @@ export type SerializedInvoice = ReturnType<typeof serializeInvoice>;
 
 /**
  * Extend a subscription by one interval after payment.
- * Paid early (period end in the future, not trialing): the new
- * period starts at the old period end so no paid days are lost.
- * Trial conversion or lapsed period: starts now.
+ * Paid early (period end in the future): the new period starts at
+ * the old period end so no paid days are lost. Lapsed: starts now.
  */
 async function extendSubscriptionTx(
   tx: Tx,
@@ -299,9 +297,7 @@ async function extendSubscriptionTx(
   now: Date,
 ) {
   const periodStart =
-    subscription.status !== "TRIALING" &&
-    subscription.currentPeriodEnd &&
-    subscription.currentPeriodEnd > now
+    subscription.currentPeriodEnd && subscription.currentPeriodEnd > now
       ? subscription.currentPeriodEnd
       : now;
   const periodEnd = addBillingInterval(periodStart, subscription.billingInterval);
@@ -311,7 +307,6 @@ async function extendSubscriptionTx(
       status: "ACTIVE",
       currentPeriodStart: periodStart,
       currentPeriodEnd: periodEnd,
-      trialEndsAt: null,
       graceEndsAt: null,
       statusChangedAt: now,
     },
@@ -353,7 +348,6 @@ async function switchSubscriptionPlanTx(
       enforcementMode: previous?.enforcementMode ?? "HARD",
       currentPeriodStart: args.periodStart,
       currentPeriodEnd: addBillingInterval(args.periodStart, args.billingInterval),
-      trialEndsAt: null,
       graceEndsAt: null,
       statusChangedAt: args.now,
       addons: previous
@@ -443,7 +437,7 @@ export interface PlanChangeQuote {
 /**
  * Proration: credit = current plan price × (remaining days / period
  * days), rounded to whole rupees; due = max(0, new price − credit).
- * Trialing subscriptions get no credit (nothing was paid). A cheaper
+ * A cheaper
  * target is a downgrade: scheduled at period end, nothing due now.
  */
 async function quotePlanChange(
@@ -480,7 +474,6 @@ async function quotePlanChange(
   let remainingDays = 0;
   let prorationCredit = 0;
   if (
-    subscription.status !== "TRIALING" &&
     periodStart &&
     periodEnd &&
     periodEnd > periodStart

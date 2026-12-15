@@ -107,7 +107,6 @@ async function seedLaunchPlans(demoOrganizationId: string): Promise<void> {
         name: plan.name,
         description: plan.description,
         status: "PUBLISHED",
-        trialDays: plan.trialDays,
         isPublic: plan.isPublic,
         sortOrder: plan.sortOrder,
         prices: {

@@ -9,7 +9,7 @@
  *   npx tsx scripts/test-platform-admin-lists-pagination.ts
  *
  * Seeds 25 alive organizations (1 workspace each; 10 Starter ACTIVE,
- * 5 Pro TRIALING, 10 no plan) + 3 soft-deleted, then proves every
+ * 5 Pro ACTIVE, 10 no plan) + 3 soft-deleted, then proves every
  * list pages/searches/filters on the server with consistent totals,
  * page 2 holds the remainder with no overlap, the picker caps at
  * 10, and the subscription detail page renders for one org.
@@ -120,7 +120,7 @@ async function main() {
       });
     } else if (i < 15) {
       await prisma.subscription.create({
-        data: { organizationId: org.id, planId: "plan_pro_v1", status: "TRIALING" },
+        data: { organizationId: org.id, planId: "plan_pro_v1", status: "ACTIVE" },
       });
     }
   }

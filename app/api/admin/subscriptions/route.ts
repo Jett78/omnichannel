@@ -8,7 +8,6 @@ import { platformPlansService } from "@/services/platform-plans.service";
 
 const STATUSES = [
   "ALL",
-  "TRIALING",
   "ACTIVE",
   "PAST_DUE",
   "READ_ONLY",
@@ -20,7 +19,7 @@ const STATUSES = [
  * Platform admin only (404 for everyone else). One page of
  * subscription summaries — server-side search/status filter/
  * pagination; usage computed for the page only.
- * ?search=&status=ALL|TRIALING|…|NO_PLAN&page=1&pageSize=20
+ * ?search=&status=ALL|ACTIVE|…|NO_PLAN&page=1&pageSize=20
  */
 export async function GET(request: Request) {
   try {
