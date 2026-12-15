@@ -4,7 +4,7 @@ import { Building2, ChevronRight, Search, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import { PaginationBar } from "@/components/pagination-bar";
 import { Badge } from "@/components/ui/badge";
@@ -29,7 +29,13 @@ import {
   SEARCH_DEBOUNCE_MS,
   useServerList,
 } from "@/features/admin/use-server-list";
-import { ENTITLEMENT_KEYS, ENTITLEMENT_REGISTRY } from "@/lib/entitlements-registry";
+import {
+  ENTITLEMENT_REGISTRY,
+  entitlementDefinition,
+  FEATURE_KEYS,
+  isEntitlementKey,
+  QUANTITY_KEYS,
+} from "@/lib/entitlements-registry";
 
 export interface AdminSubscriptionRow {
   organization: { id: string; name: string; slug: string };
@@ -456,9 +462,77 @@ export function SubscriptionsTable() {
   );
 }
 
+const STATUS_LABELS: Record<string, string> = {
+  ACTIVE: "Active",
+  PAST_DUE: "Past due",
+  READ_ONLY: "Read-only",
+  SUSPENDED: "Suspended",
+  CANCELLED: "Cancelled",
+};
+
+const STATUS_HELP: Record<string, string> = {
+  ACTIVE: "Paid period is running; everything works.",
+  PAST_DUE: "Expiry passed, inside the 7-day grace period — still fully usable while payment is chased.",
+  READ_ONLY: "Grace ended unpaid: customer can view, but sending/connecting/inviting is blocked.",
+  SUSPENDED: "Long unpaid: like read-only, and automations stop too. Inbound is still captured.",
+  CANCELLED: "Subscription ended; no plan limits apply from this subscription.",
+};
+
+const ENFORCEMENT_HELP: Record<string, string> = {
+  SHADOW: "Report only — usage is tracked, nothing is ever blocked.",
+  SOFT: "Plan limits and features block (e.g. seat limit, webhooks off).",
+  HARD: "Limits block, plus unpaid lifecycle locks (read-only/suspended). Default for paying customers.",
+};
+
+function overrideValueLabel(key: string, value: number | boolean | null): string {
+  if (!isEntitlementKey(key)) return String(value ?? "Unlimited");
+  if (ENTITLEMENT_REGISTRY[key].kind === "feature") return value ? "Enabled" : "Disabled";
+  return formatLimit(key, value);
+}
+
+interface OverrideDraft {
+  key: string;
+  enabled: boolean;
+  amount: string;
+  unlimited: boolean;
+  reason: string;
+  expiresAt: string;
+}
+
+const DEFAULT_OVERRIDE_DRAFT: OverrideDraft = {
+  key: "webhooks.enabled",
+  enabled: true,
+  amount: "",
+  unlimited: false,
+  reason: "",
+  expiresAt: "",
+};
+
+function SectionCard({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: string;
+  children: ReactNode;
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">{title}</CardTitle>
+        <CardDescription>{description}</CardDescription>
+      </CardHeader>
+      <CardContent>{children}</CardContent>
+    </Card>
+  );
+}
+
 /**
- * Subscription detail: assign/change plans, adjust status/enforcement
- * mode, add-ons, billing actions and overrides for ONE organization.
+ * Subscription detail actions for ONE organization, grouped into
+ * section cards: Plan (admin switch, no invoice), Status &
+ * enforcement, Billing (paid changes with invoice/proration), and
+ * Entitlement overrides (the only per-customer adjustment).
  * HARD is the default for new subscriptions (automatic, like
  * competitors). SHADOW = report only, never blocks (admin override
  * for special cases). SOFT = plan limits/features block. HARD =
@@ -479,9 +553,7 @@ export function SubscriptionDetailManager({
     Record<string, { planId: string; duration: PlanDuration }>
   >({});
   const [expiryDrafts, setExpiryDrafts] = useState<Record<string, string>>({});
-  const [overrideDrafts, setOverrideDrafts] = useState<
-    Record<string, { key: string; value: string; reason: string; expiresAt: string }>
-  >({});
+  const [overrideDrafts, setOverrideDrafts] = useState<Record<string, OverrideDraft>>({});
   const [changeDrafts, setChangeDrafts] = useState<
     Record<string, { planId: string; billingInterval: string }>
   >({});
@@ -532,12 +604,48 @@ export function SubscriptionDetailManager({
   const sub = row.subscription;
   const draft = assignDraft(org.id);
   const quote = quotes[org.id];
-  const overrideDraft = overrideDrafts[org.id] ?? {
-    key: "webhooks.enabled",
-    value: "true",
-    reason: "",
-    expiresAt: "",
+  const overrideDraft = overrideDrafts[org.id] ?? DEFAULT_OVERRIDE_DRAFT;
+  const overrideDef = isEntitlementKey(overrideDraft.key)
+    ? entitlementDefinition(overrideDraft.key)
+    : null;
+  const changeDraft = changeDrafts[org.id] ?? {
+    planId: publishedPlans[0]?.id ?? "",
+    billingInterval: "YEAR",
   };
+
+  function setOverrideDraft(next: Partial<OverrideDraft>) {
+    setOverrideDrafts({ ...overrideDrafts, [org.id]: { ...overrideDraft, ...next } });
+  }
+
+  function submitOverride(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!overrideDef || !isEntitlementKey(overrideDraft.key)) return;
+    let value: number | boolean | null;
+    if (overrideDef.kind === "feature") {
+      value = overrideDraft.enabled;
+    } else if (overrideDraft.unlimited) {
+      value = null;
+    } else {
+      const amount = Number(overrideDraft.amount);
+      if (!Number.isFinite(amount) || amount < 0 || overrideDraft.amount.trim() === "") {
+        setError(`Enter a value for ${overrideDef.label}, or tick Unlimited.`);
+        return;
+      }
+      // Storage is entered in MB for humans; the API stores bytes.
+      value = overrideDef.unit === "bytes" ? Math.round(amount * 1024 ** 2) : Math.round(amount);
+    }
+    void run(`override-${org.id}`, () =>
+      adminFetch("/api/admin/overrides", "POST", {
+        organizationId: org.id,
+        key: overrideDraft.key,
+        value,
+        reason: overrideDraft.reason,
+        expiresAt: overrideDraft.expiresAt
+          ? new Date(overrideDraft.expiresAt).toISOString()
+          : null,
+      }),
+    );
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -550,44 +658,18 @@ export function SubscriptionDetailManager({
         </p>
       ) : null}
 
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center gap-2">
-            <CardTitle>{org.name}</CardTitle>
-            {sub ? (
-              <>
-                <Badge variant="info">
-                  {sub.plan.name} ({sub.plan.code} v{sub.plan.version})
-                </Badge>
-                <Badge variant={sub.status === "ACTIVE" ? "success" : "warning"}>
-                  {sub.status}
-                </Badge>
-                <Badge variant="outline">{sub.billingInterval}</Badge>
-                <Badge variant="muted">{sub.enforcementMode}</Badge>
-              </>
-            ) : (
-              <Badge variant="warning">No plan assigned</Badge>
-            )}
-          </div>
-          <CardDescription>
-            {sub
-              ? [
-                  sub.currentPeriodEndLabel ? `Period ends ${sub.currentPeriodEndLabel}` : null,
-                  sub.enforcementMode === "SHADOW"
-                    ? "Shadow mode: usage is tracked, nothing is blocked."
-                    : sub.enforcementMode === "SOFT"
-                      ? "Soft enforcement: plan limits and features block."
-                      : "Hard enforcement: limits block, and read-only/suspended restricts sending.",
-                ]
-                  .filter(Boolean)
-                  .join(" · ")
-              : "Assign a published plan — hard enforcement by default (limits block; unpaid accounts lock after grace). Override the mode per organization after assigning if needed."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-5">
-          <form onSubmit={(e) => assign(e, org.id)} className="flex flex-wrap items-end gap-3">
-            <div className="min-w-56 flex-1">
-              <Label htmlFor={`assign-plan-${org.id}`}>{sub ? "Change plan" : "Plan"}</Label>
+      <SectionCard
+        title={sub ? "Plan — admin switch (no invoice)" : "Plan"}
+        description={
+          sub
+            ? "Switch the plan directly, free of charge — no invoice, no proration. Use Billing below when the customer pays for the change. Paid duration sets the new expiry date from today."
+            : "Assign a published plan — hard enforcement by default (limits block; unpaid accounts lock after the 7-day grace period). Paid duration sets the expiry date from today."
+        }
+      >
+        <form onSubmit={(e) => assign(e, org.id)} className="flex flex-col gap-4">
+          <div className="grid items-start gap-4 md:grid-cols-2">
+            <div>
+              <Label htmlFor={`assign-plan-${org.id}`}>{sub ? "Switch to plan" : "Plan"}</Label>
               <select
                 id={`assign-plan-${org.id}`}
                 className={selectClass}
@@ -602,7 +684,7 @@ export function SubscriptionDetailManager({
               >
                 {publishedPlans.map((plan) => (
                   <option key={plan.id} value={plan.id}>
-                    {plan.name} ({plan.code} v{plan.version})
+                    {plan.name} (v{plan.version})
                   </option>
                 ))}
               </select>
@@ -614,168 +696,228 @@ export function SubscriptionDetailManager({
                 setAssignDrafts({ ...assignDrafts, [org.id]: { ...draft, duration } })
               }
             />
+          </div>
+          <div>
             <Button type="submit" disabled={pending === `assign-${org.id}`}>
-              {sub ? "Change plan" : "Assign plan"}
+              {sub ? "Switch plan (no invoice)" : "Assign plan"}
             </Button>
-          </form>
+          </div>
+        </form>
+      </SectionCard>
 
-          {sub ? (
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="w-44">
-                <Label htmlFor={`status-${org.id}`}>Status</Label>
-                <select
-                  id={`status-${org.id}`}
-                  className={selectClass}
-                  value={sub.status}
-                  disabled={pending === `status-${org.id}`}
-                  onChange={(e) =>
-                    run(`status-${org.id}`, () =>
-                      adminFetch(`/api/admin/subscriptions/${sub.id}`, "PATCH", {
-                        status: e.target.value,
-                      }),
-                    )
-                  }
-                >
-                  {STATUSES.map((status) => (
-                    <option key={status} value={status}>
-                      {status}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="w-44">
-                <Label htmlFor={`mode-${org.id}`}>Enforcement mode</Label>
-                <select
-                  id={`mode-${org.id}`}
-                  className={selectClass}
-                  value={sub.enforcementMode}
-                  disabled={pending === `mode-${org.id}`}
-                  onChange={(e) =>
-                    run(`mode-${org.id}`, () =>
-                      adminFetch(`/api/admin/subscriptions/${sub.id}`, "PATCH", {
-                        enforcementMode: e.target.value,
-                      }),
-                    )
-                  }
-                >
-                  <option value="SHADOW">SHADOW (report only)</option>
-                  <option value="SOFT">SOFT (limits block)</option>
-                  <option value="HARD">HARD (limits + lifecycle)</option>
-                </select>
-              </div>
-              <div className="w-44">
-                <Label htmlFor={`expiry-${org.id}`}>Expiry date</Label>
-                <Input
-                  id={`expiry-${org.id}`}
-                  className="mt-1.5"
-                  type="date"
-                  value={
-                    expiryDrafts[org.id] ??
-                    (sub.currentPeriodEnd
-                      ? new Date(sub.currentPeriodEnd).toLocaleDateString("en-CA", {
-                          timeZone: "Asia/Kathmandu",
-                        })
-                      : "")
-                  }
-                  disabled={pending === `expiry-${org.id}`}
-                  onChange={(e) =>
-                    setExpiryDrafts({ ...expiryDrafts, [org.id]: e.target.value })
-                  }
-                />
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={pending === `expiry-${org.id}` || !expiryDrafts[org.id]}
-                onClick={() => {
-                  const date = expiryDrafts[org.id];
-                  if (!date) return;
-                  const end = new Date(`${date}T23:59:59+05:45`);
-                  if (Number.isNaN(end.getTime()) || end.getTime() <= Date.now()) {
-                    setError("Expiry date must be in the future.");
-                    return;
-                  }
-                  void run(`expiry-${org.id}`, () =>
+      {sub ? (
+        <SectionCard
+          title="Status, enforcement & expiry"
+          description="Lifecycle state and how strictly limits apply. Status normally moves by itself after expiry (past due → read-only → suspended); changing it here is a manual override."
+        >
+          <div className="grid items-end gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto]">
+            <div>
+              <Label htmlFor={`status-${org.id}`}>Status</Label>
+              <select
+                id={`status-${org.id}`}
+                className={selectClass}
+                value={sub.status}
+                disabled={pending === `status-${org.id}`}
+                onChange={(e) =>
+                  run(`status-${org.id}`, () =>
                     adminFetch(`/api/admin/subscriptions/${sub.id}`, "PATCH", {
-                      currentPeriodEnd: end.toISOString(),
+                      status: e.target.value,
                     }),
-                  );
-                }}
+                  )
+                }
               >
-                Save expiry
-              </Button>
+                {STATUSES.map((status) => (
+                  <option key={status} value={status}>
+                    {STATUS_LABELS[status] ?? status}
+                  </option>
+                ))}
+              </select>
             </div>
+            <div>
+              <Label htmlFor={`mode-${org.id}`}>Enforcement mode</Label>
+              <select
+                id={`mode-${org.id}`}
+                className={selectClass}
+                value={sub.enforcementMode}
+                disabled={pending === `mode-${org.id}`}
+                onChange={(e) =>
+                  run(`mode-${org.id}`, () =>
+                    adminFetch(`/api/admin/subscriptions/${sub.id}`, "PATCH", {
+                      enforcementMode: e.target.value,
+                    }),
+                  )
+                }
+              >
+                <option value="SHADOW">Shadow (report only)</option>
+                <option value="SOFT">Soft (limits block)</option>
+                <option value="HARD">Hard (limits + lifecycle)</option>
+              </select>
+            </div>
+            <div>
+              <Label htmlFor={`expiry-${org.id}`}>Expiry date</Label>
+              <Input
+                id={`expiry-${org.id}`}
+                className="mt-1.5"
+                type="date"
+                value={
+                  expiryDrafts[org.id] ??
+                  (sub.currentPeriodEnd
+                    ? new Date(sub.currentPeriodEnd).toLocaleDateString("en-CA", {
+                        timeZone: "Asia/Kathmandu",
+                      })
+                    : "")
+                }
+                disabled={pending === `expiry-${org.id}`}
+                onChange={(e) =>
+                  setExpiryDrafts({ ...expiryDrafts, [org.id]: e.target.value })
+                }
+              />
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={pending === `expiry-${org.id}` || !expiryDrafts[org.id]}
+              onClick={() => {
+                const date = expiryDrafts[org.id];
+                if (!date) return;
+                const end = new Date(`${date}T23:59:59+05:45`);
+                if (Number.isNaN(end.getTime()) || end.getTime() <= Date.now()) {
+                  setError("Expiry date must be in the future.");
+                  return;
+                }
+                void run(`expiry-${org.id}`, () =>
+                  adminFetch(`/api/admin/subscriptions/${sub.id}`, "PATCH", {
+                    currentPeriodEnd: end.toISOString(),
+                  }),
+                );
+              }}
+            >
+              Save expiry
+            </Button>
+          </div>
+          <ul className="text-muted-foreground mt-4 flex flex-col gap-1 text-xs">
+            <li>
+              <span className="text-foreground font-medium">
+                {STATUS_LABELS[sub.status] ?? sub.status}:
+              </span>{" "}
+              {STATUS_HELP[sub.status] ?? ""}
+            </li>
+            <li>
+              <span className="text-foreground font-medium">
+                {sub.enforcementMode.charAt(0) + sub.enforcementMode.slice(1).toLowerCase()}{" "}
+                enforcement:
+              </span>{" "}
+              {ENFORCEMENT_HELP[sub.enforcementMode] ?? ""}
+            </li>
+            <li>
+              <span className="text-foreground font-medium">Grace period:</span> 7 days after the
+              expiry date. The account stays fully usable (past due) during grace, then goes
+              read-only, then suspended until renewed.
+            </li>
+          </ul>
+        </SectionCard>
+      ) : null}
+
+      {sub ? (
+        <SectionCard
+          title="Billing — paid changes (invoice / proration)"
+          description="Money path: renewal invoices and paid plan changes. Upgrades invoice immediately and apply on payment (unused time on the old plan is credited); downgrades apply at period end with nothing due now."
+        >
+          {sub.pendingPlanId ? (
+            <p className="bg-muted/40 mb-4 rounded-lg px-4 py-3 text-sm">
+              Scheduled change:{" "}
+              <span className="font-medium">
+                {publishedPlans.find((plan) => plan.id === sub.pendingPlanId)?.name ??
+                  "another plan"}
+              </span>{" "}
+              ({sub.pendingInterval === "MONTH" ? "monthly" : "yearly"}) applies at period end.
+              <Button
+                variant="ghost"
+                size="sm"
+                className="ml-2"
+                disabled={pending === `cancel-scheduled-${org.id}`}
+                onClick={() =>
+                  run(`cancel-scheduled-${org.id}`, () =>
+                    adminFetch("/api/admin/billing/plan-change/cancel-scheduled", "POST", {
+                      subscriptionId: sub.id,
+                    }),
+                  )
+                }
+              >
+                Cancel scheduled change
+              </Button>
+            </p>
           ) : null}
 
-          {sub ? (
-            <div className="rounded-lg border px-4 py-3">
-              <p className="text-sm font-medium">Billing</p>
+          <div className="grid gap-6 lg:grid-cols-[1fr_2fr]">
+            <div>
+              <h4 className="text-sm font-semibold">Renewal invoice</h4>
               <p className="text-muted-foreground mt-1 text-xs">
-                Renewal invoice charges the current plan price. A plan change quotes proration
-                first: upgrades invoice immediately (apply on payment), downgrades schedule at
-                period end.
-                {sub.pendingPlanId
-                  ? ` Scheduled change pending: ${
-                      publishedPlans.find((plan) => plan.id === sub.pendingPlanId)?.name ??
-                      "another plan"
-                    } (${sub.pendingInterval ?? sub.billingInterval}) at period end.`
-                  : ""}
+                Creates an invoice for the next period at the current plan price. Paying it
+                extends the expiry date.
               </p>
-              <div className="mt-3 flex flex-wrap items-end gap-3">
-                <Button
-                  variant="outline"
-                  disabled={pending === `renewal-${org.id}`}
-                  onClick={async () => {
-                    const ok = await run(`renewal-${org.id}`, () =>
-                      adminFetch("/api/admin/billing/invoices/generate-renewal", "POST", {
-                        subscriptionId: sub.id,
-                      }),
-                    );
-                    if (ok) router.push("/admin/billing");
-                  }}
-                >
-                  Generate renewal invoice
-                </Button>
-                <div className="min-w-48 flex-1">
+              <Button
+                variant="outline"
+                className="mt-3"
+                disabled={pending === `renewal-${org.id}`}
+                onClick={async () => {
+                  const ok = await run(`renewal-${org.id}`, () =>
+                    adminFetch("/api/admin/billing/invoices/generate-renewal", "POST", {
+                      subscriptionId: sub.id,
+                    }),
+                  );
+                  if (ok) router.push("/admin/billing");
+                }}
+              >
+                Generate renewal invoice
+              </Button>
+            </div>
+
+            <div>
+              <h4 className="text-sm font-semibold">Paid plan change</h4>
+              <p className="text-muted-foreground mt-1 text-xs">
+                Quote first to see the proration, then create the invoice or schedule the
+                downgrade.
+              </p>
+              <div className="mt-3 grid items-end gap-3 sm:grid-cols-[1fr_10rem_auto]">
+                <div>
                   <Label htmlFor={`change-plan-${org.id}`}>Change to plan</Label>
                   <select
                     id={`change-plan-${org.id}`}
                     className={selectClass}
-                    value={(changeDrafts[org.id] ?? { planId: publishedPlans[0]?.id ?? "" }).planId}
+                    value={changeDraft.planId}
                     onChange={(e) =>
                       setChangeDrafts({
                         ...changeDrafts,
-                        [org.id]: {
-                          billingInterval: changeDrafts[org.id]?.billingInterval ?? "YEAR",
-                          planId: e.target.value,
-                        },
+                        [org.id]: { ...changeDraft, planId: e.target.value },
                       })
                     }
                   >
                     {publishedPlans.map((plan) => (
                       <option key={plan.id} value={plan.id}>
-                        {plan.name} (
+                        {plan.name} —{" "}
+                        {formatNpr(
+                          plan.prices.find((price) => price.interval === "MONTH")?.amount ?? 0,
+                        )}
+                        /mo ·{" "}
                         {formatNpr(
                           plan.prices.find((price) => price.interval === "YEAR")?.amount ?? 0,
                         )}
-                        /yr)
+                        /yr
                       </option>
                     ))}
                   </select>
                 </div>
-                <div className="w-36">
+                <div>
                   <Label htmlFor={`change-interval-${org.id}`}>Interval</Label>
                   <select
                     id={`change-interval-${org.id}`}
                     className={selectClass}
-                    value={changeDrafts[org.id]?.billingInterval ?? "YEAR"}
+                    value={changeDraft.billingInterval}
                     onChange={(e) =>
                       setChangeDrafts({
                         ...changeDrafts,
-                        [org.id]: {
-                          planId: changeDrafts[org.id]?.planId ?? publishedPlans[0]?.id ?? "",
-                          billingInterval: e.target.value,
-                        },
+                        [org.id]: { ...changeDraft, billingInterval: e.target.value },
                       })
                     }
                   >
@@ -787,10 +929,6 @@ export function SubscriptionDetailManager({
                   variant="outline"
                   disabled={pending === `quote-${org.id}`}
                   onClick={async () => {
-                    const draft = changeDrafts[org.id] ?? {
-                      planId: publishedPlans[0]?.id ?? "",
-                      billingInterval: "YEAR",
-                    };
                     setError(null);
                     setPending(`quote-${org.id}`);
                     const res = await fetch("/api/admin/billing/quote", {
@@ -798,8 +936,8 @@ export function SubscriptionDetailManager({
                       headers: { "content-type": "application/json" },
                       body: JSON.stringify({
                         subscriptionId: sub.id,
-                        planId: draft.planId,
-                        billingInterval: draft.billingInterval,
+                        planId: changeDraft.planId,
+                        billingInterval: changeDraft.billingInterval,
                       }),
                     });
                     const json = (await res.json().catch(() => null)) as {
@@ -816,24 +954,9 @@ export function SubscriptionDetailManager({
                 >
                   Quote plan change
                 </Button>
-                {sub.pendingPlanId ? (
-                  <Button
-                    variant="ghost"
-                    disabled={pending === `cancel-scheduled-${org.id}`}
-                    onClick={() =>
-                      run(`cancel-scheduled-${org.id}`, () =>
-                        adminFetch("/api/admin/billing/plan-change/cancel-scheduled", "POST", {
-                          subscriptionId: sub.id,
-                        }),
-                      )
-                    }
-                  >
-                    Cancel scheduled change
-                  </Button>
-                ) : null}
               </div>
               {quote ? (
-                <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+                <div className="bg-muted/40 mt-4 flex flex-wrap items-center gap-3 rounded-lg px-4 py-3 text-sm">
                   <span>
                     {quote.direction === "same"
                       ? "Already on this plan and interval."
@@ -845,15 +968,11 @@ export function SubscriptionDetailManager({
                     <Button
                       disabled={pending === `plan-change-${org.id}`}
                       onClick={async () => {
-                        const draft = changeDrafts[org.id] ?? {
-                          planId: publishedPlans[0]?.id ?? "",
-                          billingInterval: "YEAR",
-                        };
                         const ok = await run(`plan-change-${org.id}`, () =>
                           adminFetch("/api/admin/billing/plan-change", "POST", {
                             subscriptionId: sub.id,
-                            planId: draft.planId,
-                            billingInterval: draft.billingInterval,
+                            planId: changeDraft.planId,
+                            billingInterval: changeDraft.billingInterval,
                           }),
                         );
                         if (ok) {
@@ -874,145 +993,163 @@ export function SubscriptionDetailManager({
                 </div>
               ) : null}
             </div>
-          ) : null}
+          </div>
+        </SectionCard>
+      ) : null}
 
-          <div>
-            <p className="text-sm font-medium">Entitlement overrides</p>
-            {row.overrides.length === 0 ? (
-              <p className="text-muted-foreground mt-1 text-sm">None.</p>
-            ) : (
-              <ul className="mt-2 flex flex-col gap-1.5 text-sm">
-                {row.overrides.map((override) => (
-                  <li key={override.id} className="flex flex-wrap items-center gap-2">
-                    <Badge variant="outline">{override.key}</Badge>
-                    <span className="font-medium">
-                      {formatLimit(
-                        override.key as Parameters<typeof formatLimit>[0],
-                        override.value,
-                      )}
-                    </span>
-                    <span className="text-muted-foreground">
-                      {override.reason}
-                      {override.expiresAtLabel ? ` · expires ${override.expiresAtLabel}` : ""}
-                      {override.workspaceId ? " · workspace-scoped" : ""}
-                    </span>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={pending === `override-del-${override.id}`}
-                      onClick={() =>
-                        run(`override-del-${override.id}`, () =>
-                          adminFetch(`/api/admin/overrides/${override.id}`, "DELETE"),
-                        )
-                      }
-                    >
-                      Remove
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <form
-              className="mt-3 flex flex-wrap items-end gap-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const raw = overrideDraft.value.trim();
-                const value =
-                  raw === "true"
-                    ? true
-                    : raw === "false"
-                      ? false
-                      : raw === "null" || raw === ""
-                        ? null
-                        : Number(raw);
-                run(`override-${org.id}`, () =>
-                  adminFetch("/api/admin/overrides", "POST", {
-                    organizationId: org.id,
-                    key: overrideDraft.key,
-                    value,
-                    reason: overrideDraft.reason,
-                    expiresAt: overrideDraft.expiresAt
-                      ? new Date(overrideDraft.expiresAt).toISOString()
-                      : null,
-                  }),
-                );
-              }}
-            >
-              <div className="min-w-48 flex-1">
-                <Label htmlFor={`override-key-${org.id}`}>Key</Label>
-                <select
-                  id={`override-key-${org.id}`}
-                  className={selectClass}
-                  value={overrideDraft.key}
-                  onChange={(e) =>
-                    setOverrideDrafts({
-                      ...overrideDrafts,
-                      [org.id]: { ...overrideDraft, key: e.target.value },
-                    })
+      <SectionCard
+        title="Entitlement overrides"
+        description="One-off exceptions for this customer only — replaces the plan value (special deals, compensation, grandfathering). Everyone else on the plan is unaffected."
+      >
+        {row.overrides.length === 0 ? (
+          <p className="text-muted-foreground text-sm">No overrides — plan values apply as-is.</p>
+        ) : (
+          <ul className="divide-y">
+            {row.overrides.map((override) => (
+              <li
+                key={override.id}
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
+              >
+                <span className="font-medium">
+                  {isEntitlementKey(override.key)
+                    ? ENTITLEMENT_REGISTRY[override.key].label
+                    : override.key}
+                </span>
+                <Badge variant="info">{overrideValueLabel(override.key, override.value)}</Badge>
+                <span className="text-muted-foreground text-xs">
+                  {override.reason}
+                  {override.expiresAtLabel ? ` · expires ${override.expiresAtLabel}` : ""}
+                  {override.workspaceId ? " · workspace-scoped" : ""}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="ml-auto"
+                  disabled={pending === `override-del-${override.id}`}
+                  onClick={() =>
+                    run(`override-del-${override.id}`, () =>
+                      adminFetch(`/api/admin/overrides/${override.id}`, "DELETE"),
+                    )
                   }
                 >
-                  {ENTITLEMENT_KEYS.map((key) => (
-                    <option key={key} value={key}>
-                      {ENTITLEMENT_REGISTRY[key].label} ({key})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="w-36">
-                <Label htmlFor={`override-value-${org.id}`}>Value</Label>
+                  Remove
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <form
+          className="mt-5 grid items-end gap-3 border-t pt-5 sm:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1.4fr_1fr_auto]"
+          onSubmit={submitOverride}
+        >
+          <div>
+            <Label htmlFor={`override-key-${org.id}`}>Limit or feature</Label>
+            <select
+              id={`override-key-${org.id}`}
+              className={selectClass}
+              value={overrideDraft.key}
+              onChange={(e) =>
+                setOverrideDraft({ key: e.target.value, amount: "", unlimited: false })
+              }
+            >
+              <optgroup label="Limits">
+                {QUANTITY_KEYS.map((key) => (
+                  <option key={key} value={key}>
+                    {ENTITLEMENT_REGISTRY[key].label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Features">
+                {FEATURE_KEYS.map((key) => (
+                  <option key={key} value={key}>
+                    {ENTITLEMENT_REGISTRY[key].label}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+          </div>
+
+          <div>
+            <Label htmlFor={`override-value-${org.id}`}>Value</Label>
+            {overrideDef?.kind === "feature" ? (
+              <select
+                id={`override-value-${org.id}`}
+                className={selectClass}
+                value={overrideDraft.enabled ? "enabled" : "disabled"}
+                onChange={(e) => setOverrideDraft({ enabled: e.target.value === "enabled" })}
+              >
+                <option value="enabled">Enabled</option>
+                <option value="disabled">Disabled</option>
+              </select>
+            ) : (
+              <div className="mt-1.5 flex items-center gap-2">
                 <Input
                   id={`override-value-${org.id}`}
-                  className="mt-1.5"
-                  placeholder="true / 10 / null"
-                  value={overrideDraft.value}
-                  onChange={(e) =>
-                    setOverrideDrafts({
-                      ...overrideDrafts,
-                      [org.id]: { ...overrideDraft, value: e.target.value },
-                    })
+                  type="number"
+                  min={0}
+                  step={1}
+                  inputMode="numeric"
+                  placeholder={
+                    overrideDef?.unit === "bytes"
+                      ? "MB"
+                      : overrideDef?.unit === "days"
+                        ? "Days"
+                        : "e.g. 10"
                   }
-                  required
+                  value={overrideDraft.amount}
+                  disabled={overrideDraft.unlimited}
+                  onChange={(e) => setOverrideDraft({ amount: e.target.value })}
                 />
+                <label className="flex shrink-0 items-center gap-1.5 text-sm whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    className="accent-indigo-600"
+                    checked={overrideDraft.unlimited}
+                    onChange={(e) => setOverrideDraft({ unlimited: e.target.checked })}
+                  />
+                  Unlimited
+                </label>
               </div>
-              <div className="min-w-48 flex-1">
-                <Label htmlFor={`override-reason-${org.id}`}>Reason</Label>
-                <Input
-                  id={`override-reason-${org.id}`}
-                  className="mt-1.5"
-                  placeholder="Why is this granted?"
-                  value={overrideDraft.reason}
-                  onChange={(e) =>
-                    setOverrideDrafts({
-                      ...overrideDrafts,
-                      [org.id]: { ...overrideDraft, reason: e.target.value },
-                    })
-                  }
-                  required
-                  minLength={3}
-                />
-              </div>
-              <div className="w-44">
-                <Label htmlFor={`override-expires-${org.id}`}>Expires (optional)</Label>
-                <Input
-                  id={`override-expires-${org.id}`}
-                  className="mt-1.5"
-                  type="date"
-                  value={overrideDraft.expiresAt}
-                  onChange={(e) =>
-                    setOverrideDrafts({
-                      ...overrideDrafts,
-                      [org.id]: { ...overrideDraft, expiresAt: e.target.value },
-                    })
-                  }
-                />
-              </div>
-              <Button type="submit" variant="outline" disabled={pending === `override-${org.id}`}>
-                Grant override
-              </Button>
-            </form>
+            )}
           </div>
-        </CardContent>
-      </Card>
+
+          <div>
+            <Label htmlFor={`override-reason-${org.id}`}>Reason</Label>
+            <Input
+              id={`override-reason-${org.id}`}
+              className="mt-1.5"
+              placeholder="Why is this granted?"
+              value={overrideDraft.reason}
+              onChange={(e) => setOverrideDraft({ reason: e.target.value })}
+              required
+              minLength={3}
+            />
+          </div>
+
+          <div>
+            <Label htmlFor={`override-expires-${org.id}`}>Expires (optional)</Label>
+            <Input
+              id={`override-expires-${org.id}`}
+              className="mt-1.5"
+              type="date"
+              value={overrideDraft.expiresAt}
+              onChange={(e) => setOverrideDraft({ expiresAt: e.target.value })}
+            />
+          </div>
+
+          <Button type="submit" variant="outline" disabled={pending === `override-${org.id}`}>
+            Grant override
+          </Button>
+
+          {overrideDef ? (
+            <p className="text-muted-foreground text-xs sm:col-span-2 lg:col-span-5">
+              {overrideDef.description}{" "}
+              <span className="ml-1 font-mono text-[11px]">({overrideDraft.key})</span>
+            </p>
+          ) : null}
+        </form>
+      </SectionCard>
     </div>
   );
 }

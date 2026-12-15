@@ -92,6 +92,9 @@ export function PlanDurationFields({
   onChange: (next: PlanDuration) => void;
   disabled?: boolean;
 }) {
+  // Paid duration = how long the paid period lasts from today; it
+  // sets the expiry date. Grace = 7 extra days after expiry
+  // (past due) before the account goes read-only.
   const preview = expiryPreview(value);
   const [tomorrow] = useState(() =>
     new Date(Date.now() + 24 * 60 * 60 * 1000).toLocaleDateString("en-CA", {
@@ -99,8 +102,8 @@ export function PlanDurationFields({
     }),
   );
   return (
-    <>
-      <div className="w-48">
+    <div className="flex w-full flex-wrap items-start gap-3">
+      <div className="w-full sm:w-48">
         <Label htmlFor={`${idPrefix}-duration`}>Paid duration</Label>
         <select
           id={`${idPrefix}-duration`}
@@ -117,7 +120,7 @@ export function PlanDurationFields({
         </select>
       </div>
       {value.mode === "custom" ? (
-        <div className="w-44">
+        <div className="w-full sm:w-44">
           <Label htmlFor={`${idPrefix}-expiry`}>Expiry date</Label>
           <Input
             id={`${idPrefix}-expiry`}
@@ -133,9 +136,9 @@ export function PlanDurationFields({
       ) : null}
       <p className="text-muted-foreground w-full text-xs">
         {preview
-          ? `Plan expires ${preview} (Asia/Kathmandu). After expiry: past-due grace, then read-only, then suspended until renewed.`
-          : "Pick a future expiry date."}
+          ? `Paid duration sets the expiry date: plan expires ${preview} (Asia/Kathmandu). After expiry there is a 7-day grace period (past due, still fully usable), then read-only, then suspended until renewed.`
+          : "Paid duration sets the expiry date — pick a future date. After expiry there is a 7-day grace period before read-only."}
       </p>
-    </>
+    </div>
   );
 }

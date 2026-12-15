@@ -29,6 +29,20 @@ function dateLabel(date: string | null): string | null {
     : null;
 }
 
+const STATUS_LABELS: Record<string, string> = {
+  ACTIVE: "Active",
+  PAST_DUE: "Past due",
+  READ_ONLY: "Read-only",
+  SUSPENDED: "Suspended",
+  CANCELLED: "Cancelled",
+};
+
+/** Whole days from now until an ISO date (negative = past). */
+function daysUntil(date: string | null): number | null {
+  if (!date) return null;
+  return Math.ceil((new Date(date).getTime() - Date.now()) / 86_400_000);
+}
+
 interface PlanSummary {
   id: string;
   code: string;
@@ -202,10 +216,16 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
           {sub ? (
             <span className="ml-auto flex flex-wrap gap-1.5">
               <Badge variant="info">
-                {sub.plan.name} ({sub.plan.code} v{sub.plan.version})
+                {sub.plan.name} (v{sub.plan.version})
               </Badge>
-              <Badge variant={sub.status === "ACTIVE" ? "success" : "warning"}>{sub.status}</Badge>
-              <Badge variant="muted">{sub.enforcementMode}</Badge>
+              <Badge variant={sub.status === "ACTIVE" ? "success" : "warning"}>
+                {STATUS_LABELS[sub.status] ?? sub.status}
+              </Badge>
+              <Badge variant="outline">{sub.billingInterval === "YEAR" ? "Yearly" : "Monthly"}</Badge>
+              <Badge variant="muted">
+                {sub.enforcementMode.charAt(0) + sub.enforcementMode.slice(1).toLowerCase()}{" "}
+                enforcement
+              </Badge>
             </span>
           ) : (
             <Badge variant="warning" className="ml-auto">
@@ -216,8 +236,8 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
       </div>
 
       {sub ? (
-        <section className="bg-card rounded-2xl border p-4 sm:p-5" aria-label="Subscription facts">
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm md:grid-cols-4">
+        <section className="bg-card rounded-2xl border p-4 sm:p-5" aria-label="Subscription summary">
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-4 text-sm md:grid-cols-4">
             <div>
               <dt className="text-muted-foreground text-xs">Plan price</dt>
               <dd className="mt-0.5 font-medium">
@@ -230,19 +250,41 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
               </dd>
             </div>
             <div>
-              <dt className="text-muted-foreground text-xs">Period</dt>
+              <dt className="text-muted-foreground text-xs">Paid period</dt>
               <dd className="mt-0.5 font-medium tabular-nums">
                 {dateLabel(sub.currentPeriodStart) ?? "—"} →{" "}
-                {dateLabel(sub.currentPeriodEnd) ?? "—"}
+                {dateLabel(sub.currentPeriodEnd) ?? "no expiry"}
               </dd>
             </div>
             <div>
-              <dt className="text-muted-foreground text-xs">Grace ends</dt>
+              <dt className="text-muted-foreground text-xs">Expiry</dt>
               <dd className="mt-0.5 font-medium tabular-nums">
-                {dateLabel(effective.subscription?.graceEndsAt ?? null) ?? "—"}
+                {(() => {
+                  const days = daysUntil(sub.currentPeriodEnd);
+                  if (!sub.currentPeriodEnd || days === null) return "No expiry date";
+                  if (days > 1) return `${dateLabel(sub.currentPeriodEnd)} · ${days} days left`;
+                  if (days === 1) return `${dateLabel(sub.currentPeriodEnd)} · 1 day left`;
+                  if (days === 0) return `${dateLabel(sub.currentPeriodEnd)} · expires today`;
+                  return `${dateLabel(sub.currentPeriodEnd)} · expired ${Math.abs(days)} day${Math.abs(days) === 1 ? "" : "s"} ago`;
+                })()}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground text-xs">Grace period</dt>
+              <dd className="mt-0.5 font-medium tabular-nums">
+                {effective.subscription?.graceEndsAt
+                  ? `Ends ${dateLabel(effective.subscription.graceEndsAt)}`
+                  : "7 days after expiry"}
               </dd>
             </div>
           </dl>
+          <p className="text-muted-foreground mt-4 border-t pt-3 text-xs">
+            {sub.status === "PAST_DUE"
+              ? `Past due: expiry has passed but the 7-day grace period keeps everything working until ${dateLabel(effective.subscription?.graceEndsAt ?? null) ?? "grace ends"}. After that the account goes read-only, then suspended, until renewed.`
+              : sub.status === "READ_ONLY" || sub.status === "SUSPENDED"
+                ? "Unpaid past the grace period: renew (Billing → renewal invoice, record payment) to restore full access."
+                : "Paid duration sets the expiry date. After expiry there is a 7-day grace period (past due, still fully usable), then read-only, then suspended until renewed."}
+          </p>
         </section>
       ) : null}
 
@@ -269,7 +311,7 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
                     {formatUsageValue(key, used)} / {formatLimit(key, limit)}
                     {effective.sources[key] !== "plan" ? (
                       <span className="text-muted-foreground ml-1.5 text-xs">
-                        ({effective.sources[key]})
+                        ({effective.sources[key] === "override" ? "override" : effective.sources[key]})
                       </span>
                     ) : null}
                   </span>
@@ -405,12 +447,10 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
                 <li key={entry.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
                   <span className="font-medium">
                     {entry.plan.name}{" "}
-                    <span className="text-muted-foreground text-xs">
-                      {entry.plan.code} v{entry.plan.version}
-                    </span>
+                    <span className="text-muted-foreground text-xs">v{entry.plan.version}</span>
                   </span>
                   <Badge variant={entry.status === "ACTIVE" ? "success" : "muted"}>
-                    {entry.status}
+                    {STATUS_LABELS[entry.status] ?? entry.status}
                   </Badge>
                   <span className="text-muted-foreground ml-auto text-xs tabular-nums">
                     {dateLabel(entry.currentPeriodStart) ?? dateLabel(entry.createdAt)} →{" "}
