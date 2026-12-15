@@ -483,6 +483,55 @@ async function main(): Promise<void> {
     row?.effective?.values?.["webhooks.enabled"] === false,
   );
 
+  // ── Custom paid duration / expiry ───────────────────────────────────
+  const fourMonths = new Date();
+  fourMonths.setMonth(fourMonths.getMonth() + 4);
+  const customAssign = await request("POST", "/api/admin/subscriptions", superadmin.cookie, {
+    organizationId: organization.id,
+    planId: starter.id,
+    billingInterval: "MONTH",
+    currentPeriodEnd: fourMonths.toISOString(),
+  });
+  const customSub = customAssign.json?.subscription;
+  check(
+    "assign with 4-month custom expiry → period end honoured",
+    customAssign.status === 201 &&
+      customSub?.billingInterval === "MONTH" &&
+      Math.abs(new Date(customSub.currentPeriodEnd).getTime() - fourMonths.getTime()) < 60_000,
+    `got ${customAssign.status} end=${customSub?.currentPeriodEnd}`,
+  );
+  const pastAssign = await request("POST", "/api/admin/subscriptions", superadmin.cookie, {
+    organizationId: organization.id,
+    planId: starter.id,
+    billingInterval: "MONTH",
+    currentPeriodEnd: new Date(Date.now() - 86_400_000).toISOString(),
+  });
+  check("assign with past expiry rejected", pastAssign.status >= 400, `got ${pastAssign.status}`);
+  const fiveMonths = new Date();
+  fiveMonths.setMonth(fiveMonths.getMonth() + 5);
+  const editExpiry = await request(
+    "PATCH",
+    `/api/admin/subscriptions/${customSub.id}`,
+    superadmin.cookie,
+    { currentPeriodEnd: fiveMonths.toISOString() },
+  );
+  check(
+    "edit expiry on existing subscription → honoured",
+    editExpiry.status === 200 &&
+      Math.abs(
+        new Date(editExpiry.json?.subscription?.currentPeriodEnd).getTime() -
+          fiveMonths.getTime(),
+      ) < 60_000,
+    `got ${editExpiry.status}`,
+  );
+  const pastEdit = await request(
+    "PATCH",
+    `/api/admin/subscriptions/${customSub.id}`,
+    superadmin.cookie,
+    { currentPeriodEnd: new Date(Date.now() - 86_400_000).toISOString() },
+  );
+  check("edit expiry to past date rejected", pastEdit.status >= 400, `got ${pastEdit.status}`);
+
   // ── Customer plan endpoint ──────────────────────────────────────────
   const ownerPlan = await request(
     "GET",
@@ -493,6 +542,13 @@ async function main(): Promise<void> {
     "owner GET workspace plan → 200 Starter",
     ownerPlan.status === 200 && ownerPlan.json?.effective?.plan?.code === "starter",
     `got ${ownerPlan.status}`,
+  );
+  check(
+    "customer plan payload carries expiry + usage for settings card",
+    Boolean(ownerPlan.json?.effective?.subscription?.currentPeriodEnd) &&
+      ownerPlan.json?.effective?.subscription?.status === "ACTIVE" &&
+      typeof ownerPlan.json?.usage?.byKey?.["members.max"] === "number",
+    `end=${ownerPlan.json?.effective?.subscription?.currentPeriodEnd}`,
   );
   const agentSession = await signIn(agentEmail, PASSWORD);
   const agentPlan = await request(

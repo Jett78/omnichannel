@@ -19,6 +19,12 @@ import {
 import { AdminTableSkeleton } from "@/features/admin/admin-skeletons";
 import { adminFetch, formatLimit, formatNpr } from "@/features/admin/plan-format";
 import {
+  DEFAULT_PLAN_DURATION,
+  PlanDurationFields,
+  planDurationPayload,
+  type PlanDuration,
+} from "@/features/admin/plan-duration-fields";
+import {
   ADMIN_PAGE_SIZE,
   SEARCH_DEBOUNCE_MS,
   useServerList,
@@ -33,6 +39,7 @@ export interface AdminSubscriptionRow {
     status: string;
     billingInterval: string;
     enforcementMode: string;
+    currentPeriodEnd: string | null;
     currentPeriodEndLabel: string | null;
     pendingPlanId: string | null;
     pendingInterval: string | null;
@@ -138,6 +145,9 @@ export function toSubscriptionSummaryRow(
           status: row.subscription.status,
           billingInterval: row.subscription.billingInterval,
           enforcementMode: row.subscription.enforcementMode,
+          currentPeriodEnd: row.subscription.currentPeriodEnd
+            ? new Date(row.subscription.currentPeriodEnd).toISOString()
+            : null,
           currentPeriodEndLabel: label(row.subscription.currentPeriodEnd),
           pendingPlanId: row.subscription.pendingPlanId,
           pendingInterval: row.subscription.pendingInterval,
@@ -466,8 +476,9 @@ export function SubscriptionDetailManager({
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [assignDrafts, setAssignDrafts] = useState<
-    Record<string, { planId: string; billingInterval: string }>
+    Record<string, { planId: string; duration: PlanDuration }>
   >({});
+  const [expiryDrafts, setExpiryDrafts] = useState<Record<string, string>>({});
   const [overrideDrafts, setOverrideDrafts] = useState<
     Record<string, { key: string; value: string; reason: string; expiresAt: string }>
   >({});
@@ -494,7 +505,7 @@ export function SubscriptionDetailManager({
     return (
       assignDrafts[orgId] ?? {
         planId: publishedPlans[0]?.id ?? "",
-        billingInterval: "YEAR",
+        duration: DEFAULT_PLAN_DURATION,
       }
     );
   }
@@ -502,11 +513,17 @@ export function SubscriptionDetailManager({
   async function assign(event: FormEvent<HTMLFormElement>, orgId: string) {
     event.preventDefault();
     const draft = assignDraft(orgId);
+    const duration = planDurationPayload(draft.duration);
+    if (!duration) {
+      setError("Pick a future expiry date for the paid duration.");
+      return;
+    }
     await run(`assign-${orgId}`, () =>
       adminFetch("/api/admin/subscriptions", "POST", {
         organizationId: orgId,
         planId: draft.planId,
-        billingInterval: draft.billingInterval,
+        billingInterval: duration.billingInterval,
+        currentPeriodEnd: duration.currentPeriodEnd,
       }),
     );
   }
@@ -590,23 +607,13 @@ export function SubscriptionDetailManager({
                 ))}
               </select>
             </div>
-            <div className="w-36">
-              <Label htmlFor={`assign-interval-${org.id}`}>Interval</Label>
-              <select
-                id={`assign-interval-${org.id}`}
-                className={selectClass}
-                value={draft.billingInterval}
-                onChange={(e) =>
-                  setAssignDrafts({
-                    ...assignDrafts,
-                    [org.id]: { ...draft, billingInterval: e.target.value },
-                  })
-                }
-              >
-                <option value="YEAR">Yearly</option>
-                <option value="MONTH">Monthly</option>
-              </select>
-            </div>
+            <PlanDurationFields
+              idPrefix={`assign-${org.id}`}
+              value={draft.duration}
+              onChange={(duration) =>
+                setAssignDrafts({ ...assignDrafts, [org.id]: { ...draft, duration } })
+              }
+            />
             <Button type="submit" disabled={pending === `assign-${org.id}`}>
               {sub ? "Change plan" : "Assign plan"}
             </Button>
@@ -656,6 +663,47 @@ export function SubscriptionDetailManager({
                   <option value="HARD">HARD (limits + lifecycle)</option>
                 </select>
               </div>
+              <div className="w-44">
+                <Label htmlFor={`expiry-${org.id}`}>Expiry date</Label>
+                <Input
+                  id={`expiry-${org.id}`}
+                  className="mt-1.5"
+                  type="date"
+                  value={
+                    expiryDrafts[org.id] ??
+                    (sub.currentPeriodEnd
+                      ? new Date(sub.currentPeriodEnd).toLocaleDateString("en-CA", {
+                          timeZone: "Asia/Kathmandu",
+                        })
+                      : "")
+                  }
+                  disabled={pending === `expiry-${org.id}`}
+                  onChange={(e) =>
+                    setExpiryDrafts({ ...expiryDrafts, [org.id]: e.target.value })
+                  }
+                />
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending === `expiry-${org.id}` || !expiryDrafts[org.id]}
+                onClick={() => {
+                  const date = expiryDrafts[org.id];
+                  if (!date) return;
+                  const end = new Date(`${date}T23:59:59+05:45`);
+                  if (Number.isNaN(end.getTime()) || end.getTime() <= Date.now()) {
+                    setError("Expiry date must be in the future.");
+                    return;
+                  }
+                  void run(`expiry-${org.id}`, () =>
+                    adminFetch(`/api/admin/subscriptions/${sub.id}`, "PATCH", {
+                      currentPeriodEnd: end.toISOString(),
+                    }),
+                  );
+                }}
+              >
+                Save expiry
+              </Button>
             </div>
           ) : null}
 

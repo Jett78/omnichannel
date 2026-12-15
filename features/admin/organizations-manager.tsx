@@ -36,8 +36,15 @@ import {
   fetchAdminJson,
   invalidateAdminQueries,
   ORGANIZATIONS_DEFAULT_PARAMS,
+  plansOptions,
   type ServerListPageData,
 } from "@/features/admin/admin-queries";
+import {
+  DEFAULT_PLAN_DURATION,
+  PlanDurationFields,
+  planDurationPayload,
+  type PlanDuration,
+} from "@/features/admin/plan-duration-fields";
 import { AdminListSkeleton } from "@/features/admin/admin-skeletons";
 import { UserPicker } from "@/features/admin/user-picker";
 import {
@@ -113,6 +120,19 @@ interface OnboardResult {
   organization: { name: string };
   owner: { name: string; email: string; created: boolean; emailSent: boolean | null };
   workspace: { name: string };
+  subscription: {
+    planName: string;
+    billingInterval: string;
+    currentPeriodEnd: string | null;
+  } | null;
+}
+
+interface OnboardPlanOption {
+  id: string;
+  name: string;
+  version: number;
+  status: string;
+  isPublic: boolean;
 }
 
 /** Soft-deleted organizations with Restore — shared by the Deleted
@@ -204,6 +224,10 @@ export function OrganizationsManager() {
     ownerName: "",
     ownerEmail: "",
     workspaceName: "",
+  });
+  const [onboardPlan, setOnboardPlan] = useState<{ planId: string; duration: PlanDuration }>({
+    planId: "",
+    duration: DEFAULT_PLAN_DURATION,
   });
   const [onboardError, setOnboardError] = useState<string | null>(null);
   const [onboardNotice, setOnboardNotice] = useState<string | null>(null);
@@ -300,8 +324,21 @@ export function OrganizationsManager() {
   // ["admin", "organizations"] prefix. Workspaces/overview counts
   // change too (onboard/delete/restore/purge), so drop those as well.
   const refreshAll = useCallback(() => {
-    void invalidateAdminQueries(queryClient, "organizations", "workspaces", "overview");
+    void invalidateAdminQueries(
+      queryClient,
+      "organizations",
+      "workspaces",
+      "overview",
+      "subscriptions",
+      "usage",
+    );
   }, [queryClient]);
+
+  // Published plans for the optional onboard plan picker.
+  const plansQuery = useQuery(plansOptions<{ plans: OnboardPlanOption[] }>());
+  const publishedPlans = (plansQuery.data?.plans ?? []).filter(
+    (plan) => plan.status === "PUBLISHED",
+  );
 
   const planNames = (list.meta.planNames as string[] | undefined) ?? [];
   const hasNoPlan = Boolean(list.meta.hasNoPlan);
@@ -317,11 +354,25 @@ export function OrganizationsManager() {
     event.preventDefault();
     setOnboardError(null);
     setOnboardNotice(null);
+    const duration = onboardPlan.planId ? planDurationPayload(onboardPlan.duration) : null;
+    if (onboardPlan.planId && !duration) {
+      setOnboardError("Pick a future expiry date for the paid duration.");
+      return;
+    }
     setOnboardPending(true);
     const res = await fetch("/api/admin/organizations/onboard", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(onboard),
+      body: JSON.stringify({
+        ...onboard,
+        ...(onboardPlan.planId && duration
+          ? {
+              planId: onboardPlan.planId,
+              billingInterval: duration.billingInterval,
+              currentPeriodEnd: duration.currentPeriodEnd,
+            }
+          : {}),
+      }),
     });
     const data = (await res.json().catch(() => null)) as
       (OnboardResult & { error?: { message?: string } }) | null;
@@ -343,10 +394,18 @@ export function OrganizationsManager() {
         : data.owner.emailSent === false
           ? `Existing account ${data.owner.email} was made the owner, but the set-password email could not be sent — resend it from the Users page.`
           : `Existing account ${data.owner.email} was made the owner — no email sent.`;
+    const planNote = data.subscription
+      ? ` ${data.subscription.planName} plan assigned${
+          data.subscription.currentPeriodEnd
+            ? `, expires ${new Date(data.subscription.currentPeriodEnd).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kathmandu" })}`
+            : ""
+        }.`
+      : " No plan assigned — assign one from Subscriptions when they pay.";
     setOnboardNotice(
-      `Onboarded "${data.organization.name}" with workspace "${data.workspace.name}". ${ownerNote}`,
+      `Onboarded "${data.organization.name}" with workspace "${data.workspace.name}". ${ownerNote}${planNote}`,
     );
     setOnboard({ organizationName: "", ownerName: "", ownerEmail: "", workspaceName: "" });
+    setOnboardPlan({ planId: "", duration: DEFAULT_PLAN_DURATION });
     clearFilters();
     refreshAll();
   }
@@ -489,6 +548,40 @@ export function OrganizationsManager() {
               required
             />
           </div>
+          <div>
+            <Label htmlFor="onboard-plan">Plan (optional)</Label>
+            <select
+              id="onboard-plan"
+              className="border-input bg-background mt-1.5 h-9 w-full rounded-md border px-3 text-sm"
+              value={onboardPlan.planId}
+              onChange={(e) =>
+                setOnboardPlan((prev) => ({ ...prev, planId: e.target.value }))
+              }
+            >
+              <option value="">No plan — assign later</option>
+              {publishedPlans.map((plan) => (
+                <option key={plan.id} value={plan.id}>
+                  {plan.name} (v{plan.version})
+                </option>
+              ))}
+            </select>
+          </div>
+          {onboardPlan.planId ? (
+            <div className="flex flex-wrap items-end gap-3">
+              <PlanDurationFields
+                idPrefix="onboard"
+                value={onboardPlan.duration}
+                onChange={(duration) =>
+                  setOnboardPlan((prev) => ({ ...prev, duration }))
+                }
+              />
+            </div>
+          ) : (
+            <p className="text-muted-foreground self-end pb-2 text-xs">
+              Pick a plan if the customer has already paid — choose how many months, or a custom
+              expiry date.
+            </p>
+          )}
           <div className="sm:col-span-2">
             <Button type="submit" disabled={onboardPending}>
               <UserPlus className="size-4" />

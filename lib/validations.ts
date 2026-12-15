@@ -416,6 +416,13 @@ export const createOrganizationWorkspaceSchema = z.object({
 });
 export type CreateOrganizationWorkspaceInput = z.infer<typeof createOrganizationWorkspaceSchema>;
 
+/** Custom plan expiry must be in the future (paid duration). */
+const futurePeriodEnd = z
+  .iso.datetime()
+  .refine((value) => new Date(value).getTime() > Date.now(), {
+    message: "Expiry date must be in the future",
+  });
+
 /** One-form onboarding: organization + owner account + workspace. */
 export const onboardCustomerSchema = z.object({
   organizationName: z
@@ -426,6 +433,12 @@ export const onboardCustomerSchema = z.object({
   ownerName: z.string().trim().min(2, "Name must be at least 2 characters").max(100),
   ownerEmail: z.email("Enter a valid email address"),
   workspaceName: z.string().trim().min(2, "Workspace name must be at least 2 characters").max(80),
+  // Optional plan assignment at onboard (omit = no plan assigned).
+  // currentPeriodEnd carries the paid duration (1/4/5 months or a
+  // custom expiry date); billingInterval prices renewals.
+  planId: z.string().min(1).optional(),
+  billingInterval: z.enum(["MONTH", "YEAR"]).optional(),
+  currentPeriodEnd: futurePeriodEnd.optional(),
 });
 export type OnboardCustomerInput = z.infer<typeof onboardCustomerSchema>;
 
@@ -530,7 +543,7 @@ export const assignSubscriptionSchema = z.object({
   organizationId: z.string().min(1),
   planId: z.string().min(1),
   billingInterval: z.enum(["MONTH", "YEAR"]).default("YEAR"),
-  currentPeriodEnd: z.iso.datetime().optional(),
+  currentPeriodEnd: futurePeriodEnd.optional(),
   enforcementMode: z.enum(["SHADOW", "SOFT", "HARD"]).default("HARD"),
 });
 export type AssignSubscriptionInput = z.infer<typeof assignSubscriptionSchema>;
@@ -540,7 +553,7 @@ export const updateSubscriptionSchema = z.object({
     .enum(["ACTIVE", "PAST_DUE", "READ_ONLY", "SUSPENDED", "CANCELLED"])
     .optional(),
   enforcementMode: z.enum(["SHADOW", "SOFT", "HARD"]).optional(),
-  currentPeriodEnd: z.iso.datetime().nullable().optional(),
+  currentPeriodEnd: futurePeriodEnd.nullable().optional(),
   cancelAtPeriodEnd: z.boolean().optional(),
 });
 export type UpdateSubscriptionInput = z.infer<typeof updateSubscriptionSchema>;

@@ -167,6 +167,53 @@ async function main(): Promise<void> {
   const userCount = await prisma.user.count({ where: { email: ownerEmail } });
   check("still exactly one account for the email", userCount === 1, `count ${userCount}`);
 
+  // ── Onboard with plan + custom paid duration ──────────────────────
+  const plansRes = await request("GET", "/api/admin/plans", cookie);
+  const starter = (
+    (plansRes.json?.plans ?? []) as { id: string; code: string; status: string }[]
+  ).find((p) => p.code === "starter" && p.status === "PUBLISHED");
+  const fiveMonths = new Date();
+  fiveMonths.setMonth(fiveMonths.getMonth() + 5);
+  const planOwnerEmail = `onboard-plan-owner-${runId}@probe.local`;
+  cleanupUserEmails.push(planOwnerEmail);
+  const withPlan = await request("POST", "/api/admin/organizations/onboard", cookie, {
+    organizationName: `Plan Co ${runId}`,
+    ownerName: "Plan Owner",
+    ownerEmail: planOwnerEmail,
+    workspaceName: `Plan Co ${runId}`,
+    planId: starter?.id,
+    billingInterval: "MONTH",
+    currentPeriodEnd: fiveMonths.toISOString(),
+  });
+  check("onboard with plan returns 201", withPlan.status === 201, `status ${withPlan.status}`);
+  const planOrg = withPlan.json?.organization as { id?: string } | undefined;
+  if (planOrg?.id) cleanupOrganizationIds.push(planOrg.id);
+  const planSub = withPlan.json?.subscription as
+    | { planName?: string; currentPeriodEnd?: string }
+    | null
+    | undefined;
+  check(
+    "onboard assigns plan with 5-month expiry",
+    planSub?.planName === "Starter" &&
+      Boolean(planSub?.currentPeriodEnd) &&
+      Math.abs(new Date(planSub!.currentPeriodEnd!).getTime() - fiveMonths.getTime()) < 60_000,
+    `plan=${planSub?.planName} end=${planSub?.currentPeriodEnd}`,
+  );
+  const badPlan = await request("POST", "/api/admin/organizations/onboard", cookie, {
+    organizationName: `Bad Plan Co ${runId}`,
+    ownerName: "Bad Plan Owner",
+    ownerEmail: `onboard-badplan-${runId}@probe.local`,
+    workspaceName: `Bad Plan Co ${runId}`,
+    planId: "plan_does_not_exist",
+    billingInterval: "MONTH",
+    currentPeriodEnd: fiveMonths.toISOString(),
+  });
+  check("onboard with unknown plan rejected", badPlan.status >= 400, `status ${badPlan.status}`);
+  const badPlanOrg = await prisma.organization.findFirst({
+    where: { name: `Bad Plan Co ${runId}` },
+  });
+  check("unknown-plan onboard created nothing", badPlanOrg === null);
+
   // ── Validation failure ────────────────────────────────────────────
   const invalid = await request("POST", "/api/admin/organizations/onboard", cookie, {
     organizationName: "X",
@@ -196,6 +243,7 @@ main()
     // Clean up probe rows (workspaces cascade from organizations;
     // memberships cascade from workspaces/users).
     for (const id of cleanupOrganizationIds) {
+      await prisma.subscription.deleteMany({ where: { organizationId: id } }).catch(() => null);
       await prisma.workspace.deleteMany({ where: { organizationId: id } }).catch(() => null);
       await prisma.organization.delete({ where: { id } }).catch(() => null);
     }

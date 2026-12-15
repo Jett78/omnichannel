@@ -70,6 +70,26 @@ export default async function SettingsPage() {
         description={`Workspace settings and preferences for ${active.name}. Your personal account lives on the Profile page; team members and roles live on the Team page.`}
       />
 
+      {planUsage ? (
+        <PlanUsage
+          effective={planUsage.effective}
+          usage={planUsage.usage}
+          workspaceId={active.id}
+          now={new Date()}
+          billing={
+            billing
+              ? {
+                  invoices: billing.invoices,
+                  pendingRequest: billing.pendingRequest,
+                  plans: billing.plans,
+                  currentPlanId: billing.currentPlanId,
+                  pendingPlanName,
+                }
+              : null
+          }
+        />
+      ) : null}
+
       <WorkspaceSettings
         workspace={{
           id: active.id,
@@ -89,25 +109,6 @@ export default async function SettingsPage() {
         initialConnection={storeConnection}
         canManage={canManage}
       />
-
-      {planUsage ? (
-        <PlanUsage
-          effective={planUsage.effective}
-          usage={planUsage.usage}
-          workspaceId={active.id}
-          billing={
-            billing
-              ? {
-                  invoices: billing.invoices,
-                  pendingRequest: billing.pendingRequest,
-                  plans: billing.plans,
-                  currentPlanId: billing.currentPlanId,
-                  pendingPlanName,
-                }
-              : null
-          }
-        />
-      ) : null}
 
       <NotificationPreferences initial={notificationPreferences} />
 

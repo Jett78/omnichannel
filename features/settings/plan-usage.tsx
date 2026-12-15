@@ -13,14 +13,28 @@ import {
 
 function dateLabel(date: Date | null): string | null {
   return date
-    ? date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })
+    ? date.toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        timeZone: "Asia/Kathmandu",
+      })
     : null;
 }
 
+const STATUS_LABELS: Record<string, string> = {
+  ACTIVE: "Active",
+  PAST_DUE: "Past due",
+  READ_ONLY: "Read-only",
+  SUSPENDED: "Suspended",
+  CANCELLED: "Cancelled",
+};
+
 /**
- * Settings → Plan & Usage (Phase C shadow display, OWNER/ADMIN only).
- * Shows the organization's plan and real usage against its limits.
- * Nothing is blocked in shadow mode; upgrades go through Nepal Tech.
+ * Settings → Plan & Usage (OWNER/ADMIN only — billing is not for
+ * agents). Shows the organization's plan, status, expiry date with
+ * days remaining, and real usage against its limits; upgrades and
+ * renewals go through Nepal Tech (manual billing).
  */
 export interface PlanUsageBilling {
   invoices: {
@@ -43,19 +57,36 @@ export function PlanUsage({
   usage,
   workspaceId,
   billing,
+  now,
 }: {
   effective: EffectiveEntitlements;
   usage: OrganizationUsage;
   workspaceId?: string;
   billing?: PlanUsageBilling | null;
+  /** Render instant from the server page (days-left math). */
+  now: Date;
 }) {
   const subscription = effective.subscription;
-  const renewalLabel = subscription?.currentPeriodEnd
-    ? `Renews ${dateLabel(subscription.currentPeriodEnd)}`
+  const expiry = subscription?.currentPeriodEnd ?? null;
+  const daysLeft = expiry
+    ? Math.ceil((expiry.getTime() - now.getTime()) / (24 * 60 * 60 * 1000))
     : null;
+  const expiryLabel = expiry
+    ? daysLeft !== null && daysLeft < 0
+      ? `Expired ${dateLabel(expiry)}`
+      : `Expires ${dateLabel(expiry)}${daysLeft !== null ? ` (${daysLeft} day${daysLeft === 1 ? "" : "s"} left)` : ""}`
+    : null;
+  const statusWarning =
+    subscription?.status === "PAST_DUE"
+      ? "Payment is past due — please renew to avoid read-only access."
+      : subscription?.status === "READ_ONLY"
+        ? "Your plan has expired and the workspace is read-only. Incoming messages are still saved; renew to reply again."
+        : subscription?.status === "SUSPENDED"
+          ? "Your plan is suspended. Your data is safe — contact Nepal Tech to renew and restore access."
+          : null;
 
   return (
-    <Card>
+    <Card id="plan-usage" className="scroll-mt-24">
       <CardHeader>
         <div className="flex flex-wrap items-center gap-2">
           <CardTitle>Plan &amp; usage</CardTitle>
@@ -65,21 +96,44 @@ export function PlanUsage({
             <Badge variant="warning">No plan assigned</Badge>
           )}
           {subscription ? (
-            <Badge variant={subscription.status === "ACTIVE" ? "success" : "warning"}>
-              {subscription.status}
-            </Badge>
+            <>
+              <Badge variant={subscription.status === "ACTIVE" ? "success" : "warning"}>
+                {STATUS_LABELS[subscription.status] ?? subscription.status}
+              </Badge>
+              <Badge variant="muted">
+                {subscription.billingInterval === "YEAR" ? "Yearly billing" : "Monthly billing"}
+              </Badge>
+              {expiryLabel ? (
+                <Badge
+                  variant={
+                    daysLeft !== null && daysLeft < 0
+                      ? "warning"
+                      : daysLeft !== null && daysLeft <= 7
+                        ? "warning"
+                        : "outline"
+                  }
+                >
+                  {expiryLabel}
+                </Badge>
+              ) : null}
+            </>
           ) : null}
         </div>
         <CardDescription>
           {effective.plan
-            ? `${renewalLabel ? `${renewalLabel}. ` : ""}Usage across all workspaces in your organization.`
-            : "Your organization does not have a plan assigned yet — contact Nepal Tech."}{" "}
+            ? `You are on the ${effective.plan.name} plan${expiryLabel ? ` — ${expiryLabel.toLowerCase()}` : ""}. Usage across all workspaces in your organization.`
+            : "No plan assigned — contact Nepal Tech to activate a plan."}{" "}
           {billing?.pendingPlanName
             ? `A change to the ${billing.pendingPlanName} plan is scheduled at period end.`
             : "Request a plan change below, or contact Nepal Tech for seats/channels."}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
+        {statusWarning ? (
+          <p className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300" role="alert">
+            {statusWarning}
+          </p>
+        ) : null}
         <div className="grid gap-x-8 gap-y-3 md:grid-cols-2">
           {QUANTITY_KEYS.map((key) => {
             const limit = effective.values[key];

@@ -605,6 +605,8 @@ export const platformPlansService = {
         status: subscription.status,
         billingInterval: subscription.billingInterval,
         enforcementMode: subscription.enforcementMode,
+        currentPeriodEnd: subscription.currentPeriodEnd?.toISOString() ?? null,
+        customExpiry: Boolean(input.currentPeriodEnd),
       },
     });
     return subscription;
@@ -654,6 +656,8 @@ export const platformPlansService = {
         organizationId: existing.organizationId,
         status: updated.status,
         enforcementMode: updated.enforcementMode,
+        currentPeriodEnd: updated.currentPeriodEnd?.toISOString() ?? null,
+        previousPeriodEnd: existing.currentPeriodEnd?.toISOString() ?? null,
       },
     });
     return updated;

@@ -310,6 +310,7 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
                 status: sub.status,
                 billingInterval: sub.billingInterval,
                 enforcementMode: sub.enforcementMode,
+                currentPeriodEnd: sub.currentPeriodEnd,
                 currentPeriodEndLabel: dateLabel(sub.currentPeriodEnd),
                 pendingPlanId: sub.pendingPlanId,
                 pendingInterval: sub.pendingInterval,

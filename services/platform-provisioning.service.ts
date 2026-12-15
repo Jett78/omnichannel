@@ -31,6 +31,7 @@ import {
   type PurgeOrganizationInput,
   type SuspendWorkspaceInput,
 } from "@/lib/validations";
+import { platformPlansService } from "@/services/platform-plans.service";
 import {
   slugify,
   uniqueOrganizationSlug,
@@ -730,6 +731,20 @@ export const platformProvisioningService = {
    */
   async onboardCustomer(admin: PlatformAdmin, rawInput: OnboardCustomerInput) {
     const input = onboardCustomerSchema.parse(rawInput);
+    // Validate the optional plan BEFORE creating anything, so a bad
+    // plan id never leaves a half-onboarded customer behind.
+    if (input.planId) {
+      const plan = await prisma.plan.findUnique({
+        where: { id: input.planId },
+        select: { id: true, code: true, version: true, status: true },
+      });
+      if (!plan) throw AppError.badRequest("Plan does not exist");
+      if (plan.status !== "PUBLISHED") {
+        throw AppError.badRequest(
+          `Plan ${plan.code} v${plan.version} is ${plan.status} — only PUBLISHED plans can be assigned`,
+        );
+      }
+    }
     const email = input.ownerEmail.toLowerCase();
     // Case-insensitive: an older account stored with mixed-case email
     // must be reused, not twinned by a second lowercase row that owns
@@ -809,6 +824,38 @@ export const platformProvisioningService = {
       );
     }
 
+    // Optional plan assignment with the paid duration the admin
+    // picked (1/4/5 months or a custom expiry date).
+    let subscription: {
+      planName: string;
+      billingInterval: string;
+      currentPeriodEnd: Date | null;
+    } | null = null;
+    if (input.planId) {
+      try {
+        const assigned = await platformPlansService.assignSubscription(admin, {
+          organizationId: organization.id,
+          planId: input.planId,
+          billingInterval: input.billingInterval ?? "YEAR",
+          currentPeriodEnd: input.currentPeriodEnd,
+          enforcementMode: "HARD",
+        });
+        subscription = {
+          planName: assigned.plan.name,
+          billingInterval: assigned.billingInterval,
+          currentPeriodEnd: assigned.currentPeriodEnd,
+        };
+      } catch (error) {
+        throw new AppError(
+          `Organization "${organization.name}", owner account ${owner.email} and workspace "${workspace.name}" are ready, but the plan could not be assigned: ${
+            error instanceof Error ? error.message : "unknown error"
+          } Assign it from Admin → Subscriptions.`,
+          "ONBOARD_PARTIAL",
+          500,
+        );
+      }
+    }
+
     await logPlatformAction(admin, "customer.onboarded", {
       targetType: "organization",
       targetId: organization.id,
@@ -820,6 +867,8 @@ export const platformProvisioningService = {
         ownerEmail: owner.email,
         ownerCreated,
         emailSent,
+        planId: input.planId ?? null,
+        currentPeriodEnd: subscription?.currentPeriodEnd?.toISOString() ?? null,
       },
     });
 
@@ -827,6 +876,7 @@ export const platformProvisioningService = {
       organization: { id: organization.id, name: organization.name, slug: organization.slug },
       owner: { ...owner, created: ownerCreated, emailSent },
       workspace: { id: workspace.id, name: workspace.name, slug: workspace.slug },
+      subscription,
     };
   },
 
