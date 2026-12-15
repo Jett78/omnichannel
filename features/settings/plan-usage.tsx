@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatLimit, formatUsageValue } from "@/features/admin/plan-format";
+import { UsageLimitBar } from "@/features/usage-limit-bar";
 import type { EffectiveEntitlements, OrganizationUsage } from "@/lib/entitlements";
 import { ENTITLEMENT_REGISTRY, FEATURE_KEYS, QUANTITY_KEYS } from "@/lib/entitlements-registry";
 
@@ -112,10 +113,6 @@ export function PlanUsage({
           {QUANTITY_KEYS.map((key) => {
             const limit = effective.values[key];
             const used = usage.byKey[key];
-            const percent =
-              typeof limit === "number" && limit > 0 && typeof used === "number"
-                ? Math.min(100, Math.round((used / limit) * 100))
-                : null;
             return (
               <div key={key}>
                 <div className="flex items-baseline justify-between gap-2 text-sm">
@@ -125,20 +122,7 @@ export function PlanUsage({
                     {formatLimit(key, limit)}
                   </span>
                 </div>
-                {percent !== null ? (
-                  <div className="bg-muted mt-1.5 h-1.5 overflow-hidden rounded-full">
-                    <div
-                      className={
-                        percent >= 100
-                          ? "bg-destructive h-full rounded-full"
-                          : percent >= 80
-                            ? "bg-amber-500 h-full rounded-full"
-                            : "bg-primary h-full rounded-full"
-                      }
-                      style={{ width: `${percent}%` }}
-                    />
-                  </div>
-                ) : null}
+                <UsageLimitBar label={ENTITLEMENT_REGISTRY[key].label} used={used} limit={limit} />
               </div>
             );
           })}

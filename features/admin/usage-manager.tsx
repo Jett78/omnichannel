@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { USAGE_DEFAULT_PARAMS } from "@/features/admin/admin-queries";
+import { UsageLimitBar } from "@/features/usage-limit-bar";
 import {
   enforcementLabel,
   formatLimit,
@@ -376,27 +377,7 @@ export function UsageManager() {
                             {over ? <span className="sr-only"> — over limit</span> : null}
                           </span>
                         </div>
-                        {percent !== null ? (
-                          <div
-                            className="bg-muted mt-1.5 h-1.5 overflow-hidden rounded-full"
-                            role="progressbar"
-                            aria-label={`${ENTITLEMENT_REGISTRY[key].label} usage`}
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            aria-valuenow={percent}
-                          >
-                            <div
-                              className={
-                                over
-                                  ? "bg-destructive h-full rounded-full"
-                                  : percent >= 80
-                                    ? "bg-amber-500 h-full rounded-full"
-                                    : "bg-primary h-full rounded-full"
-                              }
-                              style={{ width: `${percent}%` }}
-                            />
-                          </div>
-                        ) : null}
+                        <UsageLimitBar label={ENTITLEMENT_REGISTRY[key].label} used={used} limit={limit} />
                       </div>
                     );
                   })}

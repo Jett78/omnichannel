@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { adminKeys, fetchAdminJson } from "@/features/admin/admin-queries";
 import { AdminDetailSkeleton } from "@/features/admin/admin-skeletons";
+import { UsageLimitBar } from "@/features/usage-limit-bar";
 import {
   billingIntervalLabel,
   enforcementLabel,
@@ -335,27 +336,7 @@ export function SubscriptionDetail({ organizationId }: { organizationId: string 
                     ) : null}
                   </span>
                 </div>
-                {pct !== null ? (
-                  <div
-                    className="bg-muted mt-1.5 h-1.5 overflow-hidden rounded-full"
-                    role="progressbar"
-                    aria-label={`${ENTITLEMENT_REGISTRY[key].label} usage`}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={pct}
-                  >
-                    <div
-                      className={
-                        over
-                          ? "bg-destructive h-full rounded-full"
-                          : pct >= 80
-                            ? "h-full rounded-full bg-amber-500"
-                            : "bg-primary h-full rounded-full"
-                      }
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                ) : null}
+                <UsageLimitBar label={ENTITLEMENT_REGISTRY[key].label} used={used} limit={limit} />
               </div>
             );
           })}
