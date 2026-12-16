@@ -131,7 +131,7 @@ export const gmailConnectionService = {
     // Phase D: channels.max (reconnecting the same mailbox is free).
     // Thrown here, the callback route redirects to /channels with
     // gmail_error=<message>, which the channels UI banners.
-    await assertChannelConnectAllowed(workspaceId, "GMAIL", email);
+    await assertChannelConnectAllowed(workspaceId, "GMAIL", email, actorUserId);
     const channel = await prisma.channel.upsert({
       where: {
         workspaceId_provider_externalAccountId: {

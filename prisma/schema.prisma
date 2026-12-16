@@ -383,6 +383,11 @@ model Channel {
 
   @@unique([workspaceId, provider, externalAccountId])
   @@index([workspaceId, provider])
+  // Duplicate-identity guard + webhook channel resolution look up by
+  // provider + externalAccountId across workspaces. Plain index, NOT
+  // unique: legacy duplicates must not fail migrations (the guard in
+  // lib/channel-identity prevents new ones).
+  @@index([provider, externalAccountId])
   // Overview connected/error channel counts.
   @@index([status, workspaceId])
 }

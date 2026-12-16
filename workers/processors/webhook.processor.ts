@@ -1,6 +1,7 @@
 import type { Job } from "bullmq";
 
 import { prisma } from "@/lib/prisma";
+import { resolveChannelForWebhook } from "@/lib/channel-identity";
 import { workspaceUnavailableReason } from "@/lib/workspace-availability";
 import { getProvider } from "@/integrations/registry";
 import { messagingService } from "@/services/messaging.service";
@@ -42,14 +43,16 @@ export async function processWebhookJob(job: Job<WebhookJobData>): Promise<void>
       channel = await prisma.channel.findUnique({ where: { id: payload.channelId } });
     }
     if (!channel && typeof payload.channelExternalAccountId === "string") {
-      channel = await prisma.channel.findFirst({
-        where: { provider: event.provider, externalAccountId: payload.channelExternalAccountId },
-      });
+      channel = await resolveChannelForWebhook(event.provider, [
+        payload.channelExternalAccountId,
+      ]);
     }
     if (!channel) {
       // Meta payloads address the receiving account via entry[].id
-      // (Facebook Page id / Instagram account id).
+      // (Facebook Page id / Instagram account id). Candidate ids are
+      // ordered: the resolver prefers earlier ids within a status.
       const entryIds = new Set<string>();
+      const orderedIds: string[] = [];
       if (Array.isArray(payload.entry)) {
         for (const entry of payload.entry) {
           if (
@@ -74,6 +77,11 @@ export async function processWebhookJob(job: Job<WebhookJobData>): Promise<void>
             const metadata = (change as { value?: { metadata?: { phone_number_id?: unknown } } })
               .value?.metadata;
             if (typeof metadata?.phone_number_id === "string") {
+              // Phone number id identifies the channel; it must win
+              // over the WABA entry id in resolution order.
+              if (!entryIds.has(metadata.phone_number_id)) {
+                orderedIds.unshift(metadata.phone_number_id);
+              }
               entryIds.add(metadata.phone_number_id);
             }
           }
@@ -83,9 +91,12 @@ export async function processWebhookJob(job: Job<WebhookJobData>): Promise<void>
         if (update.channelExternalAccountId) entryIds.add(update.channelExternalAccountId);
       }
       if (entryIds.size > 0) {
-        channel = await prisma.channel.findFirst({
-          where: { provider: event.provider, externalAccountId: { in: [...entryIds] } },
-        });
+        for (const id of entryIds) {
+          if (!orderedIds.includes(id)) orderedIds.push(id);
+        }
+        // Deterministic resolution (lib/channel-identity): CONNECTED
+        // row wins over legacy duplicates, duplicates log a warning.
+        channel = await resolveChannelForWebhook(event.provider, orderedIds);
       }
     }
     if (!channel) {

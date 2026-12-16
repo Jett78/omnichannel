@@ -197,7 +197,7 @@ async function finalizeChannel(
 ): Promise<Channel> {
   await assertSingleWhatsAppNumber(workspaceId, input.phoneNumber.id);
   // Phase D: channels.max (reconnecting the same number is free).
-  await assertChannelConnectAllowed(workspaceId, "WHATSAPP", input.phoneNumber.id);
+  await assertChannelConnectAllowed(workspaceId, "WHATSAPP", input.phoneNumber.id, actorUserId);
   const config: Record<string, unknown> = {
     wabaId: input.waba.id,
     wabaName: input.waba.name,

@@ -527,7 +527,7 @@ export const metaConnectionService = {
     // Phase D: channels.max (reconnecting the same Page is free).
     // Selection happens through the API, so a block surfaces as the
     // 403 message in the channels UI.
-    await assertChannelConnectAllowed(workspaceId, "FACEBOOK", page.id);
+    await assertChannelConnectAllowed(workspaceId, "FACEBOOK", page.id, actorUserId);
     const channel = await prisma.channel.upsert({
       where: {
         workspaceId_provider_externalAccountId: {
@@ -614,7 +614,7 @@ export const metaConnectionService = {
       ...(account.username ? { username: account.username } : {}),
     };
 
-    await assertChannelConnectAllowed(workspaceId, "INSTAGRAM", account.id);
+    await assertChannelConnectAllowed(workspaceId, "INSTAGRAM", account.id, actorUserId);
     const channel = await prisma.channel.upsert({
       where: {
         workspaceId_provider_externalAccountId: {
@@ -700,7 +700,7 @@ export const metaConnectionService = {
       ...(ig.username ? { username: ig.username } : {}),
     };
 
-    await assertChannelConnectAllowed(workspaceId, "INSTAGRAM", ig.id);
+    await assertChannelConnectAllowed(workspaceId, "INSTAGRAM", ig.id, actorUserId);
     const channel = await prisma.channel.upsert({
       where: {
         workspaceId_provider_externalAccountId: {

@@ -8,6 +8,7 @@ import {
   type EntitlementDbClient,
   type EntitlementKey,
 } from "@/lib/entitlements";
+import { assertChannelNotConnectedElsewhere } from "@/lib/channel-identity";
 import { AppError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import {
@@ -500,9 +501,24 @@ export async function assertChannelConnectAllowed(
   workspaceId: string,
   provider: string,
   externalAccountId?: string,
+  actorUserId?: string,
 ): Promise<void> {
   await assertNotRestricted(workspaceId, "connecting channels");
   if (provider === "MOCK") return;
+  // Duplicate-identity guard (lib/channel-identity): the same Page /
+  // account / number / bot / mailbox active in another workspace
+  // would silently swallow this workspace's inbound. Checked before
+  // quota — it is the more specific, actionable error. Runs even on
+  // same-workspace reconnect so legacy duplicates surface instead of
+  // refreshing credentials into a still-broken routing state.
+  if (externalAccountId) {
+    await assertChannelNotConnectedElsewhere({
+      actorUserId,
+      workspaceId,
+      provider,
+      externalAccountId,
+    });
+  }
   if (externalAccountId) {
     const existing = await prisma.channel.findUnique({
       where: {

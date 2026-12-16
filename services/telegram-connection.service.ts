@@ -68,7 +68,7 @@ export const telegramConnectionService = {
     };
 
     // Phase D: channels.max (reconnecting the same bot is free).
-    await assertChannelConnectAllowed(workspaceId, "TELEGRAM", externalAccountId);
+    await assertChannelConnectAllowed(workspaceId, "TELEGRAM", externalAccountId, actorUserId);
     const channel = await prisma.channel.upsert({
       where: {
         workspaceId_provider_externalAccountId: {
