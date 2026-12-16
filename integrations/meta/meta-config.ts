@@ -102,9 +102,22 @@ export function facebookRedirectUri(): string {
   );
 }
 
-/** App secret for webhook signature checks; undefined when unconfigured. */
-export function facebookAppSecret(): string | undefined {
-  return process.env.META_APP_SECRET?.trim() || undefined;
+/**
+ * Every app secret a Facebook webhook signature may legitimately be
+ * checked against: the primary META_APP_SECRET plus META_APP_SECRET_2
+ * when set. A Page's subscription belongs to whichever Meta app
+ * connected it — with two apps in play (primary + "OmniChannel Dev"),
+ * events for a Page subscribed under the second app are signed with
+ * that app's secret, and checking only the primary 401s every inbound
+ * message while the channel still shows Connected. Same pattern as
+ * whatsappAppSecrets(). Deduped, order-stable.
+ */
+export function facebookAppSecrets(): string[] {
+  const secrets = [
+    process.env.META_APP_SECRET?.trim() || undefined,
+    process.env.META_APP_SECRET_2?.trim() || undefined,
+  ];
+  return [...new Set(secrets.filter((s): s is string => Boolean(s)))];
 }
 
 // ─── Instagram ────────────────────────────────────────────────────────────────
@@ -197,15 +210,23 @@ export function instagramRedirectUri(): string {
 }
 
 /**
- * App secret for webhook signature checks; undefined when unconfigured.
- * Instagram Login signs with the Instagram product's own secret;
- * Unified Login webhooks are signed with the Facebook app secret
- * (same fallback pattern as WhatsApp), so fall back to it.
+ * Every app secret an Instagram webhook signature may legitimately be
+ * checked against. Both auth models share the one endpoint but sign
+ * differently: Instagram Login channels sign with the Instagram
+ * product's own secret, Facebook Login channels with the Facebook app
+ * secret — and a second Meta app (META_APP_SECRET_2) may own either
+ * subscription. Picking one secret by env presence 401s every inbound
+ * message for channels connected through the other model/app while
+ * they still show Connected, so accept any configured own-app secret
+ * (same pattern as whatsappAppSecrets()). Deduped, order-stable.
  */
-export function instagramAppSecret(): string | undefined {
-  return (
-    process.env.INSTAGRAM_APP_SECRET?.trim() || process.env.META_APP_SECRET?.trim() || undefined
-  );
+export function instagramAppSecrets(): string[] {
+  const secrets = [
+    process.env.INSTAGRAM_APP_SECRET?.trim() || undefined,
+    process.env.META_APP_SECRET?.trim() || undefined,
+    process.env.META_APP_SECRET_2?.trim() || undefined,
+  ];
+  return [...new Set(secrets.filter((s): s is string => Boolean(s)))];
 }
 
 /** Webhook verify token for the GET handshake, per provider. */

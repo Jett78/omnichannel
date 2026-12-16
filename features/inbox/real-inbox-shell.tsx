@@ -108,6 +108,8 @@ interface StatusUpdatedPayload {
   messageId?: string;
   status?: string;
   externalMessageId?: string | null;
+  /** Delivery failure reason, present on FAILED transitions. */
+  error?: string;
 }
 
 function formatListTime(iso: string | null): string {
@@ -845,6 +847,12 @@ export function RealInboxShell({
                       ...m,
                       status,
                       externalMessageId: event.externalMessageId ?? m.externalMessageId,
+                      // FAILED transitions carry the provider error; merge
+                      // it into metadata so the bubble shows the reason
+                      // live, matching what a refresh would load.
+                      ...(typeof event.error === "string" && event.error
+                        ? { metadata: { ...(m.metadata ?? {}), error: event.error } }
+                        : {}),
                     }
                   : m,
               ),

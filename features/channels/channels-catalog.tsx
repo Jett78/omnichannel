@@ -542,6 +542,15 @@ export function ChannelsCatalog({
                             {channel.config.lastError} Reconnect to fix it.
                           </span>
                         ) : null}
+                        {channel.config?.webhookSubscription?.status === "failed" ? (
+                          <span className="block pt-0.5 text-xs text-red-600">
+                            Webhook subscription failed
+                            {channel.config.webhookSubscription.error
+                              ? `: ${channel.config.webhookSubscription.error}`
+                              : ""}
+                            . Inbound messages will not arrive — reconnect to fix it.
+                          </span>
+                        ) : null}
                       </span>
                     </div>
 

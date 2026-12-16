@@ -17,7 +17,7 @@ import type {
 } from "@/types/messaging";
 
 import {
-  facebookAppSecret,
+  facebookAppSecrets,
   getFacebookConfig,
   metaGraphApiVersion,
   type FacebookMetaConfig,
@@ -469,10 +469,12 @@ export class FacebookProvider implements IMessagingProvider {
   }
 
   verifyWebhook(req: WebhookVerificationRequest): boolean {
-    return verifyMetaSignature(
-      req.rawBody,
-      req.headers.get("x-hub-signature-256"),
-      facebookAppSecret(),
+    // A Page may be subscribed under a different Meta app than the
+    // primary one (e.g. "OmniChannel Dev"); accept a signature from
+    // any configured Facebook app secret.
+    const signature = req.headers.get("x-hub-signature-256");
+    return facebookAppSecrets().some((secret) =>
+      verifyMetaSignature(req.rawBody, signature, secret),
     );
   }
 

@@ -39,9 +39,11 @@ process.env.META_APP_SECRET = "test-fb-app-secret";
 process.env.META_WEBHOOK_VERIFY_TOKEN = "test-verify-token";
 process.env.INSTAGRAM_APP_ID = "test-ig-app-id";
 process.env.INSTAGRAM_APP_SECRET = "test-ig-app-secret";
+process.env.META_APP_SECRET_2 = "test-second-app-secret";
 
 const FB_SECRET = "test-fb-app-secret";
 const IG_SECRET = "test-ig-app-secret";
+const SECOND_SECRET = "test-second-app-secret";
 const PASSWORD = "test-password-123";
 const runId = Date.now().toString(36);
 
@@ -539,9 +541,26 @@ async function main(): Promise<void> {
     assert("FB: malformed header fails", !pureFb.verifyWebhook(req(headers("sha1=deadbeef"))));
     const pureIg = new InstagramProvider();
     assert("IG: correct HMAC passes", pureIg.verifyWebhook(req(headers(sign(body, IG_SECRET)))));
+    // Multi-app: a Page/IG account subscribed under the second Meta
+    // app signs with that app's secret; Facebook Login IG channels
+    // sign with the Facebook app secret. Both are own-app secrets and
+    // must verify, or inbound silently 401s while channels show
+    // Connected (same pattern as WhatsApp's dual secrets).
     assert(
-      "IG: FB secret does not verify IG webhooks",
-      !pureIg.verifyWebhook(req(headers(sign(body, FB_SECRET)))),
+      "FB: second-app secret verifies FB webhooks",
+      pureFb.verifyWebhook(req(headers(sign(body, SECOND_SECRET)))),
+    );
+    assert(
+      "IG: FB secret verifies IG webhooks (Facebook Login model)",
+      pureIg.verifyWebhook(req(headers(sign(body, FB_SECRET)))),
+    );
+    assert(
+      "IG: second-app secret verifies IG webhooks",
+      pureIg.verifyWebhook(req(headers(sign(body, SECOND_SECRET)))),
+    );
+    assert(
+      "IG: unknown secret still fails",
+      !pureIg.verifyWebhook(req(headers(sign(body, "wrong-secret")))),
     );
   }
 

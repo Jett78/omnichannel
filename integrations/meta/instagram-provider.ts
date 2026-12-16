@@ -20,7 +20,7 @@ import type {
 import {
   getFacebookConfig,
   getInstagramConfig,
-  instagramAppSecret,
+  instagramAppSecrets,
   metaGraphApiVersion,
   type FacebookMetaConfig,
   type InstagramMetaConfig,
@@ -467,10 +467,12 @@ export class InstagramProvider implements IMessagingProvider {
   }
 
   verifyWebhook(req: WebhookVerificationRequest): boolean {
-    return verifyMetaSignature(
-      req.rawBody,
-      req.headers.get("x-hub-signature-256"),
-      instagramAppSecret(),
+    // Instagram Login and Facebook Login channels share this endpoint
+    // but sign with different app secrets; accept any configured
+    // own-app secret (see instagramAppSecrets).
+    const signature = req.headers.get("x-hub-signature-256");
+    return instagramAppSecrets().some((secret) =>
+      verifyMetaSignature(req.rawBody, signature, secret),
     );
   }
 

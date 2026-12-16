@@ -67,6 +67,11 @@ export async function POST(request: Request, context: RouteContext) {
     searchParams: url.searchParams,
   });
   if (!verified) {
+    // Log the rejection (provider only — never body or secrets) so
+    // deployment logs can tell "platform never calls us" apart from
+    // "platform calls but the signature secret does not match",
+    // which otherwise both look like silent missing inbound.
+    console.warn(`[webhook:${providerId}] signature verification failed — event rejected`);
     return NextResponse.json(
       { error: { code: "UNAUTHORIZED", message: "Webhook signature verification failed" } },
       { status: 401 },
@@ -110,7 +115,16 @@ export async function GET(request: Request, context: RouteContext) {
       providerKey === "instagram" || providerKey === "facebook" || providerKey === "whatsapp"
         ? webhookVerifyToken(providerKey)
         : process.env.META_WEBHOOK_VERIFY_TOKEN;
-    if (expected && url.searchParams.get("hub.verify_token") !== expected) {
+    if (!expected) {
+      // Fail closed: echoing the challenge with no verify token
+      // configured makes Meta report a verified callback while this
+      // deployment never actually checked anything.
+      console.warn(
+        `[webhook:${providerKey}] verification handshake rejected — no verify token configured`,
+      );
+      return new Response("Webhook verify token not configured", { status: 500 });
+    }
+    if (url.searchParams.get("hub.verify_token") !== expected) {
       return new Response("Verification token mismatch", { status: 403 });
     }
     return new Response(url.searchParams.get("hub.challenge"), { status: 200 });
