@@ -30,6 +30,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { hashPassword } from "better-auth/crypto";
 
 import { PrismaClient } from "../generated/prisma/client";
+import { LAUNCH_PLANS } from "../lib/plans/launch-plans";
 
 const BASE = process.env.PLATFORM_PLANS_TEST_BASE_URL ?? "http://localhost:3100";
 const runId = Date.now().toString(36);
@@ -114,8 +115,17 @@ async function main(): Promise<void> {
   const scale = plans.find((p) => p.code === "scale" && p.version === 1);
   const internal = plans.find((p) => p.code === "internal" && p.version === 1);
   check(
-    "launch plans exist (starter/pro/growth/internal)",
-    Boolean(starter && pro && growth && internal),
+    "launch plans exist (starter/pro/growth)",
+    Boolean(starter && pro && growth),
+  );
+  // Internal removed from launch data (Jeet, 2026-12-16): seed must
+  // never (re)create it, so deleting it in Admin → Plans sticks. A
+  // legacy row from the historical migration may still exist until
+  // an admin deletes/archives it — that is not seed resurrection.
+  check(
+    "seed launch plans contain no Internal plan",
+    LAUNCH_PLANS.every((p) => p.code !== "internal") && LAUNCH_PLANS.length === 3,
+    JSON.stringify(LAUNCH_PLANS.map((p) => p.code)),
   );
   // Three public packages only (Jeet, 2026-12-13): Scale was removed
   // from launch data; the remove-scale migration deletes its row, or
@@ -175,8 +185,10 @@ async function main(): Promise<void> {
       pro?.entitlements["onboarding.program.enabled"] === false,
   );
   check(
-    "internal not public, seats unlimited",
-    internal?.isPublic === false && internal?.entitlements["members.max"] === null,
+    "legacy Internal absent or not public with unlimited seats",
+    !internal ||
+      (internal.isPublic === false && internal.entitlements["members.max"] === null),
+    internal ? `${internal.status} isPublic=${internal.isPublic}` : "absent",
   );
 
   // ── Draft → edit → publish → edit in place → clone v2 ──────────────────

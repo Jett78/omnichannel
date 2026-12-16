@@ -164,35 +164,5 @@ export const LAUNCH_PLANS: LaunchPlan[] = [
       ...ALL_FEATURES_ON,
     } as Record<EntitlementKey, EntitlementValue>,
   },
-  {
-    id: "plan_internal_v1",
-    code: "internal",
-    version: 1,
-    name: "Internal",
-    description: "Nepal Tech internal / testing — unlimited, not sold.",
-    isPublic: false,
-    sortOrder: 99,
-    prices: [
-      { interval: "YEAR", amount: 0, compareAtAmount: null },
-      { interval: "MONTH", amount: 0, compareAtAmount: null },
-    ],
-    entitlements: {
-      "members.max": null,
-      "channels.max": null,
-      "workspaces.max": null,
-      "teams.max": null,
-      "conversations.monthly.max": null,
-      "ai.actions.monthly": null,
-      "ai.tokens.monthly": null,
-      "knowledge.entries.max": null,
-      "knowledge.documents.max": null,
-      "knowledge.storage.bytes": null,
-      "automation.rules.max": null,
-      "webhooks.max": null,
-      "history.retentionDays": null,
-      ...ALL_FEATURES_ON,
-    } as Record<EntitlementKey, EntitlementValue>,
-  },
 ];
 
-export const INTERNAL_PLAN_ID = "plan_internal_v1";

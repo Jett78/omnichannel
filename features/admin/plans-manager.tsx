@@ -91,8 +91,8 @@ function EditSection({
  * Plans: editable in place (entitlement changes apply to current
  * subscribers immediately).
  * Clone-to-new-version remains for staged changes. Delete archives
- * plans with history; zero-history plans hard-delete. Internal is
- * protected from archive/delete. Loads client-side via React Query
+ * plans with history; zero-history plans hard-delete. No plan is
+ * protected — Internal included (Jeet, 2026-12-16). Loads client-side via React Query
  * (GET /api/admin/plans); mutations invalidate plans/subscriptions/
  * usage, since limits and prices feed both.
  */
@@ -495,7 +495,7 @@ export function PlansManager() {
                 >
                   <Copy className="size-3.5" /> Clone to new version
                 </Button>
-                {plan.code !== "internal" && plan.status !== "ARCHIVED" ? (
+                {plan.status !== "ARCHIVED" ? (
                   <Button
                     variant="ghost"
                     size="sm"
@@ -528,16 +528,14 @@ export function PlansManager() {
                     <ArchiveRestore className="size-3.5" /> Unarchive
                   </Button>
                 ) : null}
-                {plan.code !== "internal" ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="text-destructive hover:text-destructive ml-auto"
-                    onClick={() => setDeleteTarget(plan)}
-                  >
-                    <Trash2 className="size-3.5" /> Delete
-                  </Button>
-                ) : null}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-destructive hover:text-destructive ml-auto"
+                  onClick={() => setDeleteTarget(plan)}
+                >
+                  <Trash2 className="size-3.5" /> Delete
+                </Button>
               </div>
             </>
           ) : (

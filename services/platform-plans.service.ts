@@ -51,7 +51,8 @@ import type { Prisma } from "@/generated/prisma/client";
  *  - Delete: a plan with any subscription history is
  *    ARCHIVED instead of hard-deleted (hidden, unassignable,
  *    existing subscribers unaffected). Zero-history plans hard-delete.
- *    The Internal plan can be edited but never archived/deleted.
+ *    No plan is protected from archive/delete — Internal included
+ *    (Jeet, 2026-12-16).
  *  - One current (non-CANCELLED) subscription per organization; plan
  *    changes cancel the old row and create a new one (history kept).
  *  - Entitlement keys must exist in the code registry.
@@ -384,7 +385,7 @@ export const platformPlansService = {
 
     let derivedCode: string | undefined;
     await prisma.$transaction(async (tx) => {
-      if (input.name !== undefined && input.name !== plan.name && plan.code !== "internal") {
+      if (input.name !== undefined && input.name !== plan.name) {
         derivedCode = await uniquePlanCode(tx, planCodeBase(input.name), planId);
         if (derivedCode !== plan.code && !changed.includes("code")) changed.push("code");
       }
@@ -449,9 +450,6 @@ export const platformPlansService = {
   async setPlanStatus(admin: PlatformAdmin, planId: string, status: "PUBLISHED" | "ARCHIVED") {
     const plan = await prisma.plan.findUnique({ where: { id: planId } });
     if (!plan) throw AppError.notFound("Plan not found");
-    if (status === "ARCHIVED" && plan.code === "internal") {
-      throw AppError.badRequest("The Internal plan cannot be archived or deleted");
-    }
     if (status === "PUBLISHED" && plan.status === "PUBLISHED") {
       return plan;
     }
@@ -476,8 +474,7 @@ export const platformPlansService = {
    * Delete a plan. Zero-history plans hard-delete (prices and
    * entitlements cascade). A plan referenced by any subscription
    * (current or historical) is ARCHIVED instead: hidden from
-   * assignment, existing subscribers keep working on it. Internal
-   * is protected.
+   * assignment, existing subscribers keep working on it.
    */
   async deletePlan(admin: PlatformAdmin, planId: string) {
     const plan = await prisma.plan.findUnique({
@@ -491,9 +488,6 @@ export const platformPlansService = {
       },
     });
     if (!plan) throw AppError.notFound("Plan not found");
-    if (plan.code === "internal") {
-      throw AppError.badRequest("The Internal plan cannot be archived or deleted");
-    }
     const historyCount = plan._count.subscriptions;
     if (historyCount > 0) {
       if (plan.status !== "ARCHIVED") {

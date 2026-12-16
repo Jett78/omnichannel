@@ -3,7 +3,7 @@ import { hashPassword } from "better-auth/crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 
 import { PrismaClient } from "../generated/prisma/client";
-import { INTERNAL_PLAN_ID, LAUNCH_PLANS } from "../lib/plans/launch-plans";
+import { LAUNCH_PLANS } from "../lib/plans/launch-plans";
 
 /**
  * Seed. Creates the demo user THROUGH Better Auth's account model
@@ -84,7 +84,7 @@ async function main(): Promise<void> {
 
   console.log(`Seeded demo user ${user.email} in workspace ${workspace.slug}`);
 
-  await seedLaunchPlans(organization.id);
+  await seedLaunchPlans();
   await seedSuperAdmin();
 }
 
@@ -95,7 +95,7 @@ async function main(): Promise<void> {
  * the deterministic plan ids; existing plan rows are left untouched
  * (a superadmin may have cloned/edited versions since).
  */
-async function seedLaunchPlans(demoOrganizationId: string): Promise<void> {
+async function seedLaunchPlans(): Promise<void> {
   for (const plan of LAUNCH_PLANS) {
     const existing = await prisma.plan.findUnique({ where: { id: plan.id } });
     if (existing) continue;
@@ -129,25 +129,10 @@ async function seedLaunchPlans(demoOrganizationId: string): Promise<void> {
     });
   }
 
-  // Demo organization on the Internal plan (shadow), like the
-  // migration backfill does for pre-existing organizations.
-  const current = await prisma.subscription.findFirst({
-    where: { organizationId: demoOrganizationId, status: { not: "CANCELLED" } },
-  });
-  if (!current) {
-    await prisma.subscription.create({
-      data: {
-        id: `sub_internal_${demoOrganizationId}`,
-        organizationId: demoOrganizationId,
-        planId: INTERNAL_PLAN_ID,
-        status: "ACTIVE",
-        billingInterval: "YEAR",
-        enforcementMode: "SHADOW",
-        currentPeriodStart: new Date(),
-      },
-    });
-  }
-  console.log(`Seeded ${LAUNCH_PLANS.length} launch plans; demo organization on Internal (shadow)`);
+  // Demo organization gets NO plan (Jeet, 2026-12-16): the former
+  // Internal system plan is gone from launch data, and a no-plan
+  // organization is never blocked, so the demo works as-is.
+  console.log(`Seeded ${LAUNCH_PLANS.length} launch plans; demo organization has no plan`);
 }
 
 /**

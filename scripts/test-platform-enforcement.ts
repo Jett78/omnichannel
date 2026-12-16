@@ -707,11 +707,24 @@ async function main(): Promise<void> {
 
   // ── HARD-default migration predicate ───────────────────────────────
   // Re-running the migration SQL must flip current public-plan
-  // SHADOW/SOFT rows to HARD and leave Internal + CANCELLED alone.
-  const internal = await prisma.plan.findFirst({
-    where: { code: "internal", version: 1 },
-    select: { id: true },
-  });
+  // SHADOW/SOFT rows to HARD and leave non-public + CANCELLED alone.
+  // (Formerly the Internal plan; it is no longer seeded/protected,
+  // so any non-public plan proves the predicate.)
+  const internal =
+    (await prisma.plan.findFirst({
+      where: { isPublic: false },
+      select: { id: true },
+    })) ??
+    (await prisma.plan.create({
+      data: {
+        code: `nonpublic-probe-${runId}`,
+        version: 1,
+        name: `Non-public Probe ${runId}`,
+        status: "PUBLISHED",
+        isPublic: false,
+      },
+      select: { id: true },
+    }));
   const migOrg = await prisma.organization.create({
     data: { name: `Probe Migration ${runId}`, slug: `probe-migration-${runId}` },
   });
@@ -745,7 +758,7 @@ async function main(): Promise<void> {
     ),
   );
   check(
-    "migration flips public SHADOW/SOFT → HARD, Internal + CANCELLED untouched",
+    "migration flips public SHADOW/SOFT → HARD, non-public + CANCELLED untouched",
     migModes[0]?.enforcementMode === "HARD" &&
       migModes[1]?.enforcementMode === "HARD" &&
       migModes[2]?.enforcementMode === "SHADOW" &&

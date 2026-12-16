@@ -11,7 +11,8 @@
  * effective entitlements; delete zero-history plan hard-deletes;
  * delete in-use plan archives (assignment rejected, existing
  * subscription still resolves, unarchive works); Internal plan
- * protected from archive/delete; non-admin 404.
+ * NOT protected (rename/archive/delete like any plan, Jeet
+ * 2026-12-16); non-admin 404.
  */
 import { PrismaPg } from "@prisma/adapter-pg";
 
@@ -86,7 +87,11 @@ async function main() {
   const plansRes = await request("GET", "/api/admin/plans", cookie);
   const plans: any[] = plansRes.json?.plans ?? plansRes.json ?? [];
   const internal = plans.find((p) => p.code === "internal");
-  check("launch plans listed incl. Internal", Boolean(internal));
+  check(
+    "launch plans listed (legacy Internal present or already deleted)",
+    plans.length > 0,
+    internal ? "internal present" : "internal absent",
+  );
 
   // ── Create + publish a probe plan, assign to a probe org ──────────
   const code = `edit-probe-${runId}`;
@@ -222,21 +227,94 @@ async function main() {
   const tempRow = await prisma.plan.findUnique({ where: { id: tempId } });
   check("temp plan row gone", tempRow === null);
 
-  // ── Internal protection ────────────────────────────────────────────
-  const internalDelete = await request("DELETE", `/api/admin/plans/${internal.id}`, cookie);
-  check(
-    "delete Internal rejected → 400",
-    internalDelete.status === 400,
-    `got ${internalDelete.status}`,
-  );
-  const internalArchive = await request("POST", `/api/admin/plans/${internal.id}/status`, cookie, {
+  // ── Internal NOT protected (Jeet, 2026-12-16) ─────────────────────
+  // Use the legacy Internal row when present; if a previous run
+  // already deleted it (seed no longer recreates it), create a plan
+  // named Internal — its code derives to "internal" — and prove the
+  // same rename/archive/delete semantics on it.
+  let internalId = internal?.id as string | undefined;
+  if (!internalId) {
+    const createdInternal = await request("POST", "/api/admin/plans", cookie, {
+      name: "Internal",
+      isPublic: false,
+    });
+    internalId = createdInternal.json?.plan?.id as string;
+    check(
+      "recreated Internal-named plan derives code internal",
+      createdInternal.status === 201 && createdInternal.json?.plan?.code === "internal",
+      `got ${createdInternal.status} code=${createdInternal.json?.plan?.code}`,
+    );
+    await request("POST", `/api/admin/plans/${internalId}/status`, cookie, {
+      status: "PUBLISHED",
+    });
+  }
+  const internalHistory = await prisma.subscription.count({
+    where: { planId: internalId },
+  });
+  // Archive + unarchive like any plan.
+  const internalArchive = await request("POST", `/api/admin/plans/${internalId}/status`, cookie, {
     status: "ARCHIVED",
   });
   check(
-    "archive Internal rejected → 400",
-    internalArchive.status === 400,
+    "archive Internal → 200 ARCHIVED (not protected)",
+    internalArchive.status === 200 && internalArchive.json?.plan?.status === "ARCHIVED",
     `got ${internalArchive.status}`,
   );
+  const internalUnarchive = await request(
+    "POST",
+    `/api/admin/plans/${internalId}/status`,
+    cookie,
+    { status: "PUBLISHED" },
+  );
+  check(
+    "unarchive Internal → PUBLISHED",
+    internalUnarchive.json?.plan?.status === "PUBLISHED",
+  );
+  // Rename re-derives code like any plan, then rename back.
+  const internalRenamed = await request("PATCH", `/api/admin/plans/${internalId}`, cookie, {
+    name: "Internal Renamed",
+  });
+  check(
+    "rename Internal → 200, code re-derived",
+    internalRenamed.status === 200 &&
+      internalRenamed.json?.plan?.code === "internal-renamed",
+    `got ${internalRenamed.status} code=${internalRenamed.json?.plan?.code}`,
+  );
+  const internalRestored = await request("PATCH", `/api/admin/plans/${internalId}`, cookie, {
+    name: "Internal",
+  });
+  check(
+    "rename back → code internal again",
+    internalRestored.json?.plan?.code === "internal",
+    `code=${internalRestored.json?.plan?.code}`,
+  );
+  // Delete: history archives, zero history hard-deletes.
+  const internalDelete = await request("DELETE", `/api/admin/plans/${internalId}`, cookie);
+  if (internalHistory > 0) {
+    check(
+      "delete Internal with history → archived, not deleted",
+      internalDelete.status === 200 &&
+        internalDelete.json?.archived === true &&
+        internalDelete.json?.deleted === false,
+      JSON.stringify(internalDelete.json),
+    );
+    const row = await prisma.plan.findUnique({ where: { id: internalId } });
+    check("Internal row archived in DB", row?.status === "ARCHIVED");
+    // Restore for reruns / other probes on this database.
+    await request("POST", `/api/admin/plans/${internalId}/status`, cookie, {
+      status: "PUBLISHED",
+    });
+  } else {
+    check(
+      "delete zero-history Internal → hard deleted",
+      internalDelete.status === 200 &&
+        internalDelete.json?.deleted === true &&
+        internalDelete.json?.archived === false,
+      JSON.stringify(internalDelete.json),
+    );
+    const row = await prisma.plan.findUnique({ where: { id: internalId } });
+    check("Internal row gone (seed will not recreate it)", row === null);
+  }
 
   // ── Non-admin guard ────────────────────────────────────────────────
   const anonDelete = await request("DELETE", `/api/admin/plans/${planId}`);
