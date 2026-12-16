@@ -1,9 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import {
-  assertChannelConnectAllowed,
-  requireFeature,
-} from "@/lib/entitlement-enforcement";
+import { assertChannelConnectAllowed } from "@/lib/entitlement-enforcement";
 import { AppError } from "@/lib/errors";
 import { decryptText, encryptText } from "@/lib/encryption";
 import { prisma } from "@/lib/prisma";
@@ -678,9 +675,8 @@ export const whatsappConnectionService = {
       channelId,
       "channels.manage",
     );
-    // Phase D: whatsapp.templates.enabled gates template creation
-    // (listing/sending existing templates is unaffected).
-    await requireFeature(workspaceId, "whatsapp.templates.enabled");
+    // Template creation is not plan-gated (toggle removed 2026-12-16);
+    // every plan can manage WhatsApp templates.
     const bodyVars = templatePlaceholders(input.bodyText);
     if (bodyVars.length !== input.bodyExamples.length) {
       throw AppError.badRequest(

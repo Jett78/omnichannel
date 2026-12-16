@@ -37,6 +37,7 @@ import { adminKeys, fetchAdminJson, invalidateAdminQueries } from "@/features/ad
 import { AdminCardsSkeleton } from "@/features/admin/admin-skeletons";
 import { adminFetch, formatLimit, formatNpr, planStatusLabel } from "@/features/admin/plan-format";
 import {
+  entitlementDefinition,
   ENTITLEMENT_REGISTRY,
   FEATURE_KEYS,
   QUANTITY_KEYS,
@@ -839,11 +840,16 @@ export function PlansManager() {
                   {QUANTITY_KEYS.map((key: EntitlementKey) => {
                     const value = draft.values[key];
                     const unlimited = value === null;
+                    // Knowledge storage is entered in MB; stored as bytes.
+                    const isBytes = entitlementDefinition(key).unit === "bytes";
+                    const displayValue =
+                      typeof value === "number" && isBytes ? value / 1024 ** 2 : value;
                     return (
                       <div key={key} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                         <div className="min-w-36 flex-1">
                           <Label htmlFor={`q-${plan.id}-${key}`}>
                             {ENTITLEMENT_REGISTRY[key].label}
+                            {isBytes ? " (MB)" : ""}
                           </Label>
                           <p className="text-muted-foreground mt-0.5 text-xs">
                             {ENTITLEMENT_REGISTRY[key].description}
@@ -856,12 +862,16 @@ export function PlansManager() {
                           inputMode="numeric"
                           min={0}
                           disabled={unlimited}
-                          value={unlimited ? "" : String(value ?? 0)}
+                          value={unlimited ? "" : String(displayValue ?? 0)}
                           placeholder={unlimited ? "Unlimited" : undefined}
                           onChange={(e) =>
                             setDraft({
                               ...draft,
-                              values: { ...draft.values, [key]: Number(e.target.value) || 0 },
+                              values: {
+                                ...draft.values,
+                                [key]:
+                                  (Number(e.target.value) || 0) * (isBytes ? 1024 ** 2 : 1),
+                              },
                             })
                           }
                         />

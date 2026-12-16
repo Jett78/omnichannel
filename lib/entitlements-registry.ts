@@ -160,24 +160,6 @@ export const ENTITLEMENT_REGISTRY = {
     description: "Connect an ecommerce store API for product lookup.",
     default: false,
   },
-  "whatsapp.templates.enabled": {
-    kind: "feature",
-    label: "WhatsApp templates",
-    description: "WhatsApp message template management.",
-    default: false,
-  },
-  "analytics.advanced": {
-    kind: "feature",
-    label: "Advanced analytics",
-    description: "Full analytics beyond the basic overview.",
-    default: false,
-  },
-  "data.export.enabled": {
-    kind: "feature",
-    label: "Data export",
-    description: "Export conversations and contacts.",
-    default: false,
-  },
   "support.priority.enabled": {
     kind: "feature",
     label: "Priority support",

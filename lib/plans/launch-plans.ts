@@ -44,9 +44,6 @@ const ALL_FEATURES_ON: Record<string, boolean> = {
   "automation.enabled": true,
   "webhooks.enabled": true,
   "storeConnection.enabled": true,
-  "whatsapp.templates.enabled": true,
-  "analytics.advanced": true,
-  "data.export.enabled": true,
   "support.priority.enabled": true,
   "support.24x7.enabled": true,
   "onboarding.program.enabled": true,
@@ -86,9 +83,6 @@ export const LAUNCH_PLANS: LaunchPlan[] = [
       "automation.enabled": true,
       "webhooks.enabled": false,
       "storeConnection.enabled": false,
-      "whatsapp.templates.enabled": true,
-      "analytics.advanced": false,
-      "data.export.enabled": false,
       "support.priority.enabled": false,
       "support.24x7.enabled": true,
       "onboarding.program.enabled": false,
@@ -127,9 +121,6 @@ export const LAUNCH_PLANS: LaunchPlan[] = [
       "automation.enabled": true,
       "webhooks.enabled": true,
       "storeConnection.enabled": true,
-      "whatsapp.templates.enabled": true,
-      "analytics.advanced": true,
-      "data.export.enabled": false,
       "support.priority.enabled": false,
       "support.24x7.enabled": true,
       "onboarding.program.enabled": false,
@@ -165,4 +156,5 @@ export const LAUNCH_PLANS: LaunchPlan[] = [
     } as Record<EntitlementKey, EntitlementValue>,
   },
 ];
+
 

@@ -2,13 +2,14 @@ import { entitlementDefinition, type EntitlementKey } from "@/lib/entitlements-r
 
 /** Shared display formatting for plans/subscriptions/usage (Phase C). */
 
+/** Knowledge storage is always shown in MB (GB from 1024 MB up) — never B/KB. */
 export function formatBytes(bytes: number): string {
-  if (bytes >= 1024 ** 3)
-    return `${(bytes / 1024 ** 3).toFixed(bytes % 1024 ** 3 === 0 ? 0 : 1)} GB`;
-  if (bytes >= 1024 ** 2)
-    return `${(bytes / 1024 ** 2).toFixed(bytes % 1024 ** 2 === 0 ? 0 : 1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${bytes} B`;
+  const mb = bytes / 1024 ** 2;
+  if (mb >= 1024) {
+    const gb = mb / 1024;
+    return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
+  }
+  return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
 }
 
 export function formatLimit(key: EntitlementKey, value: number | boolean | null): string {

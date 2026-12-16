@@ -169,10 +169,9 @@ function planName(effective: EffectiveEntitlements): string {
 
 function formatQuantity(key: EntitlementKey, value: number): string {
   if (key === "knowledge.storage.bytes") {
-    if (value >= 1024 * 1024 * 1024) return `${(value / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-    if (value >= 1024 * 1024) return `${Math.round(value / (1024 * 1024))} MB`;
-    if (value >= 1024) return `${Math.round(value / 1024)} KB`;
-    return `${value} bytes`;
+    const mb = value / (1024 * 1024);
+    if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
+    return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
   }
   return value.toLocaleString("en-US");
 }
