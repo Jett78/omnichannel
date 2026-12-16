@@ -5,6 +5,7 @@ import {
   resolvePage,
   type AdminSort,
 } from "@/lib/admin-list";
+import { verifyAdminPassword } from "@/lib/admin-password";
 import { QUANTITY_KEYS } from "@/lib/entitlements-registry";
 import {
   ENTITLEMENT_KEYS,
@@ -26,11 +27,13 @@ import {
   assignSubscriptionSchema,
   createEntitlementOverrideSchema,
   createPlanSchema,
+  permanentDeletePlanSchema,
   updatePlanSchema,
   updateSubscriptionSchema,
   type AssignSubscriptionInput,
   type CreateEntitlementOverrideInput,
   type CreatePlanInput,
+  type PermanentDeletePlanInput,
   type UpdatePlanInput,
   type UpdateSubscriptionInput,
 } from "@/lib/validations";
@@ -51,6 +54,9 @@ import type { Prisma } from "@/generated/prisma/client";
  *  - Delete: a plan with any subscription history is
  *    ARCHIVED instead of hard-deleted (hidden, unassignable,
  *    existing subscribers unaffected). Zero-history plans hard-delete.
+ *    Delete permanently (password-gated, Jeet 2026-12-16) removes
+ *    the plan and its subscriptions; affected organizations become
+ *    no-plan (never blocked, registry defaults).
  *    No plan is protected from archive/delete — Internal included
  *    (Jeet, 2026-12-16).
  *  - One current (non-CANCELLED) subscription per organization; plan
@@ -198,7 +204,7 @@ export const platformPlansService = {
     // Plans are bounded by nature (admin-created, a handful of
     // versions); their SUBSCRIBERS are not — subscriber counts come
     // from one grouped aggregate, never by loading subscription rows.
-    const [plans, subscriberRows] = await Promise.all([
+    const [plans, subscriberRows, affectedOrgRows] = await Promise.all([
       prisma.plan.findMany({
         orderBy: [{ sortOrder: "asc" }, { code: "asc" }, { version: "desc" }],
         select: {
@@ -220,7 +226,7 @@ export const platformPlansService = {
             },
           },
           entitlements: { select: { key: true, value: true } },
-          _count: { select: { subscriptions: true } },
+          _count: { select: { subscriptions: true, prices: true, entitlements: true } },
         },
       }),
       // Current subscribers per plan, excluding soft-deleted
@@ -232,9 +238,19 @@ export const platformPlansService = {
         JOIN "Organization" o ON o.id = s."organizationId"
         WHERE s.status <> 'CANCELLED' AND o."deletedAt" IS NULL
         GROUP BY s."planId"`,
+      // Distinct organizations ever subscribed per plan (incl.
+      // cancelled/soft-deleted) — permanent-delete dialog count.
+      prisma.$queryRaw<Array<{ planId: string; count: bigint }>>`
+        SELECT s."planId" AS "planId",
+               count(DISTINCT s."organizationId")::bigint AS count
+        FROM "Subscription" s
+        GROUP BY s."planId"`,
     ]);
     const subscribersByPlan = new Map(
       subscriberRows.map((row) => [row.planId, Number(row.count)]),
+    );
+    const affectedOrgsByPlan = new Map(
+      affectedOrgRows.map((row) => [row.planId, Number(row.count)]),
     );
     return plans.map((plan) => ({
       id: plan.id,
@@ -260,6 +276,10 @@ export const platformPlansService = {
       totalSubscriptionCount: plan._count.subscriptions,
       /** Any history referencing this plan blocks hard delete. */
       historyCount: plan._count.subscriptions,
+      /** Distinct organizations ever subscribed — permanent delete. */
+      affectedOrganizationCount: affectedOrgsByPlan.get(plan.id) ?? 0,
+      priceCount: plan._count.prices,
+      entitlementCount: plan._count.entitlements,
     }));
   },
 
@@ -513,6 +533,72 @@ export const platformPlansService = {
       metadata: { code: plan.code, version: plan.version, name: plan.name },
     });
     return { id: planId, deleted: true, archived: false, historyCount: 0 };
+  },
+
+  /**
+   * Permanently delete a plan (password-gated, like org purge):
+   * removes this plan row (one version) and EVERY subscription
+   * referencing it, current and historical. Affected organizations
+   * become no-plan — never blocked, registry-default entitlements,
+   * org-level overrides kept. Prices/entitlements cascade. Other
+   * versions of the same code are untouched.
+   */
+  async deletePlanPermanently(
+    admin: PlatformAdmin,
+    planId: string,
+    rawInput: PermanentDeletePlanInput,
+    requestHeaders: Headers,
+  ) {
+    const input = permanentDeletePlanSchema.parse(rawInput);
+    const plan = await prisma.plan.findUnique({
+      where: { id: planId },
+      select: { id: true, code: true, version: true, name: true, status: true },
+    });
+    if (!plan) throw AppError.notFound("Plan not found");
+
+    await verifyAdminPassword(
+      admin,
+      input.password,
+      requestHeaders,
+      "Incorrect password — the plan was not permanently deleted.",
+    );
+
+    const counts = await prisma.$transaction(async (tx) => {
+      const current = await tx.plan.findUnique({
+        where: { id: planId },
+        select: { id: true },
+      });
+      if (!current) throw AppError.notFound("Plan not found");
+      const affected = await tx.subscription.groupBy({
+        by: ["organizationId"],
+        where: { planId },
+      });
+      const [prices, entitlements] = await Promise.all([
+        tx.planPrice.count({ where: { planId } }),
+        tx.planEntitlement.count({ where: { planId } }),
+      ]);
+      const subscriptions = await tx.subscription.deleteMany({ where: { planId } });
+      await tx.plan.delete({ where: { id: planId } });
+      return {
+        subscriptions: subscriptions.count,
+        organizations: affected.length,
+        prices,
+        entitlements,
+      };
+    });
+
+    await logPlatformAction(admin, "plan.deleted_permanently", {
+      targetType: "plan",
+      targetId: planId,
+      metadata: {
+        code: plan.code,
+        version: plan.version,
+        name: plan.name,
+        status: plan.status,
+        counts,
+      },
+    });
+    return { id: planId, deleted: true, permanent: true, counts };
   },
 
   /**

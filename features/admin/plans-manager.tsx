@@ -7,6 +7,8 @@ import {
   Check,
   CircleAlert,
   Copy,
+  Eye,
+  EyeOff,
   Layers,
   Minus,
   Pencil,
@@ -55,6 +57,9 @@ export interface AdminPlanRow {
   subscriberCount: number;
   totalSubscriptionCount: number;
   historyCount: number;
+  affectedOrganizationCount: number;
+  priceCount: number;
+  entitlementCount: number;
 }
 
 const selectClass =
@@ -91,7 +96,9 @@ function EditSection({
  * Plans: editable in place (entitlement changes apply to current
  * subscribers immediately).
  * Clone-to-new-version remains for staged changes. Delete archives
- * plans with history; zero-history plans hard-delete. No plan is
+ * plans with history; zero-history plans hard-delete. Delete
+ * permanently (password-gated) removes plan + subscriptions.
+ * No plan is
  * protected — Internal included (Jeet, 2026-12-16). Loads client-side via React Query
  * (GET /api/admin/plans); mutations invalidate plans/subscriptions/
  * usage, since limits and prices feed both.
@@ -119,6 +126,11 @@ export function PlansManager() {
     values: Record<string, number | boolean | null>;
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AdminPlanRow | null>(null);
+  const [permanentTarget, setPermanentTarget] = useState<AdminPlanRow | null>(null);
+  const [permanentPassword, setPermanentPassword] = useState("");
+  const [showPermanentPassword, setShowPermanentPassword] = useState(false);
+  const [permanentError, setPermanentError] = useState<string | null>(null);
+  const [permanentPending, setPermanentPending] = useState(false);
   const [createForm, setCreateForm] = useState({ name: "", cloneFromPlanId: "" });
 
   async function run(action: string, fn: () => Promise<string | null>) {
@@ -189,6 +201,27 @@ export function PlansManager() {
       setEditingId(null);
       setDraft(null);
     }
+  }
+
+  async function deletePlanPermanently() {
+    if (!permanentTarget || !permanentPassword) return;
+    setPermanentError(null);
+    setPermanentPending(true);
+    const failure = await adminFetch(
+      `/api/admin/plans/${permanentTarget.id}/permanent`,
+      "POST",
+      { password: permanentPassword },
+    );
+    setPermanentPending(false);
+    if (failure) {
+      setPermanentError(failure);
+      setPermanentPassword("");
+      return;
+    }
+    setPermanentTarget(null);
+    setPermanentPassword("");
+    setShowPermanentPassword(false);
+    void invalidateAdminQueries(queryClient, "plans", "subscriptions", "usage");
   }
 
   return (
@@ -316,7 +349,7 @@ export function PlansManager() {
             <AlertDialogTitle>Delete {deleteTarget?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
               {deleteTarget && deleteTarget.historyCount > 0
-                ? `This plan has subscription history (${deleteTarget.totalSubscriptionCount} subscription${deleteTarget.totalSubscriptionCount === 1 ? "" : "s"}), so it cannot be permanently deleted. It will be archived instead: hidden from new assignments, while existing subscribers keep working on it. You can unarchive it later.`
+                ? `This plan has subscription history (${deleteTarget.totalSubscriptionCount} subscription${deleteTarget.totalSubscriptionCount === 1 ? "" : "s"}), so Delete will archive it instead: hidden from new assignments, while existing subscribers keep working on it. You can unarchive it later.`
                 : "This plan has no subscriptions, so it will be permanently deleted with its prices and limits. This cannot be undone."}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -338,6 +371,130 @@ export function PlansManager() {
               {deleteTarget && deleteTarget.historyCount > 0 ? "Archive plan" : "Delete plan"}
             </AlertDialogAction>
           </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={permanentTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !permanentPending) {
+            setPermanentTarget(null);
+            setPermanentPassword("");
+            setPermanentError(null);
+            setShowPermanentPassword(false);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Permanently delete {permanentTarget?.name} v{permanentTarget?.version}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This cannot be undone. The plan and every subscription on it are removed.
+              Affected organizations become no-plan: never blocked, but they lose this
+              plan&apos;s limits and features. Organization overrides are kept.
+            </AlertDialogDescription>
+            <dl className="grid grid-cols-2 gap-3 rounded-xl border bg-red-50/60 px-4 py-3 text-center sm:grid-cols-4 dark:bg-red-500/5">
+              <div>
+                <dt className="text-muted-foreground text-[11px] font-semibold tracking-wider uppercase">
+                  Subscriptions
+                </dt>
+                <dd className="mt-0.5 text-base font-semibold tabular-nums">
+                  {permanentTarget?.totalSubscriptionCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground text-[11px] font-semibold tracking-wider uppercase">
+                  Organizations
+                </dt>
+                <dd className="mt-0.5 text-base font-semibold tabular-nums">
+                  {permanentTarget?.affectedOrganizationCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground text-[11px] font-semibold tracking-wider uppercase">
+                  Prices
+                </dt>
+                <dd className="mt-0.5 text-base font-semibold tabular-nums">
+                  {permanentTarget?.priceCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground text-[11px] font-semibold tracking-wider uppercase">
+                  Limits/features
+                </dt>
+                <dd className="mt-0.5 text-base font-semibold tabular-nums">
+                  {permanentTarget?.entitlementCount}
+                </dd>
+              </div>
+            </dl>
+          </AlertDialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void deletePlanPermanently();
+            }}
+            className="flex flex-col gap-3"
+          >
+            <div>
+              <Label htmlFor="permanent-plan-password">Your password</Label>
+              <div className="relative mt-1.5">
+                <Input
+                  id="permanent-plan-password"
+                  type={showPermanentPassword ? "text" : "password"}
+                  value={permanentPassword}
+                  onChange={(e) => setPermanentPassword(e.target.value)}
+                  placeholder="Enter your account password to confirm"
+                  autoComplete="current-password"
+                  aria-describedby={
+                    permanentError
+                      ? "permanent-plan-password-help permanent-plan-error"
+                      : "permanent-plan-password-help"
+                  }
+                  aria-invalid={permanentError ? true : undefined}
+                  className="pr-10 shadow-none"
+                />
+                <button
+                  type="button"
+                  aria-label={showPermanentPassword ? "Hide password" : "Show password"}
+                  className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 absolute top-1/2 right-2.5 -translate-y-1/2 rounded-sm outline-none focus-visible:ring-[3px]"
+                  onClick={() => setShowPermanentPassword((prev) => !prev)}
+                >
+                  {showPermanentPassword ? (
+                    <EyeOff className="size-4" />
+                  ) : (
+                    <Eye className="size-4" />
+                  )}
+                </button>
+              </div>
+              <p id="permanent-plan-password-help" className="text-muted-foreground mt-1.5 text-xs">
+                Confirm with your own account password — nothing is deleted until it checks out.
+              </p>
+            </div>
+            {permanentError ? (
+              <p
+                id="permanent-plan-error"
+                className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm"
+                role="alert"
+              >
+                <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                {permanentError}
+              </p>
+            ) : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={permanentPending}>Cancel</AlertDialogCancel>
+              <Button
+                type="submit"
+                variant="destructive"
+                className="shadow-none"
+                disabled={!permanentPassword || permanentPending}
+              >
+                <Trash2 className="size-4" />
+                {permanentPending ? "Deleting permanently…" : "Delete permanently"}
+              </Button>
+            </AlertDialogFooter>
+          </form>
         </AlertDialogContent>
       </AlertDialog>
     </div>
@@ -535,6 +692,18 @@ export function PlansManager() {
                   onClick={() => setDeleteTarget(plan)}
                 >
                   <Trash2 className="size-3.5" /> Delete
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-destructive hover:text-destructive"
+                  onClick={() => {
+                    setPermanentError(null);
+                    setPermanentPassword("");
+                    setPermanentTarget(plan);
+                  }}
+                >
+                  <Trash2 className="size-3.5" /> Delete permanently
                 </Button>
               </div>
             </>

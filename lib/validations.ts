@@ -471,6 +471,15 @@ export const deleteUserSchema = deleteOrganizationSchema;
 export type DeleteUserInput = z.infer<typeof deleteUserSchema>;
 
 /**
+ * Plan permanent delete: same password-only confirmation. Removes
+ * the plan row and every subscription referencing it (affected
+ * organizations become no-plan); normal Delete archives instead
+ * when history exists.
+ */
+export const permanentDeletePlanSchema = deleteOrganizationSchema;
+export type PermanentDeletePlanInput = z.infer<typeof permanentDeletePlanSchema>;
+
+/**
  * Admin workspace edit: name and/or owner. The slug is NOT editable —
  * it auto-derives from the name on rename (slugify + dedupe, same as
  * create); a client-sent slug field is stripped by zod and ignored.

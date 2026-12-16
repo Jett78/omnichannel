@@ -38,6 +38,7 @@ const ACTION_LABELS: Record<string, string> = {
   "plan.archived": "Plan archived",
   "plan.created": "Plan created",
   "plan.deleted": "Plan deleted",
+  "plan.deleted_permanently": "Plan permanently deleted",
   "plan.published": "Plan published",
   "plan.unarchived": "Plan unarchived",
   "plan.updated": "Plan updated",
