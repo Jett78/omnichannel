@@ -263,6 +263,7 @@ export function AutomationRules({
   const [runs, setRuns] = useState(initialRuns);
   const [runsPage, setRunsPage] = useState(1);
   const [notice, setNotice] = useState<string | null>(null);
+  const [builderError, setBuilderError] = useState<string | null>(null);
   const [myAvailable, setMyAvailable] = useState(me.isAvailable);
   const [builderOpen, setBuilderOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<AutomationRuleView | null>(null);
@@ -301,6 +302,16 @@ export function AutomationRules({
     }
   }
 
+  async function apiMessage(res: Response | null, fallback: string): Promise<string> {
+    if (!res) return fallback;
+    const data: unknown = await res.json().catch(() => null);
+    const msg =
+      data && typeof data === "object" && "error" in data
+        ? (data as { error: { message?: string } }).error.message
+        : undefined;
+    return msg ?? fallback;
+  }
+
   async function toggleEnabled(rule: AutomationRuleView) {
     const res = await fetch(`${apiBase}/automations/${rule.id}`, {
       method: "PATCH",
@@ -312,7 +323,7 @@ export function AutomationRules({
         prev.map((r) => (r.id === rule.id ? { ...r, enabled: !r.enabled } : r)),
       );
     } else {
-      setNotice("Could not update that rule.");
+      setNotice(await apiMessage(res, "Could not update that rule."));
     }
   }
 
@@ -353,6 +364,7 @@ export function AutomationRules({
       setCondKeywords("");
       setDrafts([emptyDraft()]);
     }
+    setBuilderError(null);
     setBuilderOpen(true);
   }
 
@@ -361,6 +373,7 @@ export function AutomationRules({
 
   async function saveRule() {
     if (!formValid || saving) return;
+    setBuilderError(null);
     setSaving(true);
     const conditions: Record<string, unknown> = {};
     if (condProviders.length) conditions.providers = condProviders;
@@ -407,7 +420,11 @@ export function AutomationRules({
       setBuilderOpen(false);
       void refresh();
     } else {
-      setNotice("Could not save that rule. Check the fields and try again.");
+      // Surface inside the builder (plan-limit errors included) — the
+      // page notice sits behind the dialog and reads as a silent no-op.
+      setBuilderError(
+        await apiMessage(res, "Could not save that rule. Check the fields and try again."),
+      );
     }
   }
 
@@ -422,7 +439,7 @@ export function AutomationRules({
     if (res?.ok) {
       setRules((prev) => prev.filter((r) => r.id !== deleteTarget.id));
     } else {
-      setNotice("Could not delete that rule.");
+      setNotice(await apiMessage(res, "Could not delete that rule."));
     }
   }
 
@@ -1234,6 +1251,14 @@ export function AutomationRules({
             </div>
           </div>
 
+          {builderError ? (
+            <p
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+            >
+              {builderError}
+            </p>
+          ) : null}
           <div className="sticky bottom-0 z-10 -mx-6 -mb-6 flex items-center justify-end gap-2 border-t bg-background/95 px-6 pt-3 pb-4 backdrop-blur">
             <Button variant="ghost" onClick={() => setBuilderOpen(false)}>
               Cancel

@@ -171,7 +171,11 @@ function formatQuantity(key: EntitlementKey, value: number): string {
   if (key === "knowledge.storage.bytes") {
     const mb = value / (1024 * 1024);
     if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
-    return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
+    if (mb >= 0.1) return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
+    // Sub-0.1 MB limits (e.g. a plan saved as 10 bytes before the MB
+    // input fix) must not read as "0.0 MB" — name the real value.
+    if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`;
+    return `${value} bytes`;
   }
   return value.toLocaleString("en-US");
 }
@@ -231,11 +235,22 @@ function quotaError(
   key: EntitlementKey,
   evaluation: QuotaEvaluation,
 ): AppError {
-  const label = ENTITLEMENT_REGISTRY[key].label.toLowerCase();
   const limit = evaluation.limit ?? 0;
+  const rawLabel = ENTITLEMENT_REGISTRY[key].label.toLowerCase();
+  const SINGULAR: Partial<Record<EntitlementKey, string>> = {
+    "members.max": "team member (seat)",
+    "channels.max": "connected channel",
+    "workspaces.max": "workspace",
+    "teams.max": "team",
+    "knowledge.entries.max": "knowledge entry",
+    "knowledge.documents.max": "knowledge document",
+    "automation.rules.max": "enabled automation rule",
+    "webhooks.max": "outgoing webhook",
+  };
+  const label = limit === 1 ? (SINGULAR[key] ?? rawLabel) : rawLabel;
   return new AppError(
     `Your ${planName(resolved.effective)} includes ${formatQuantity(key, limit)} ${label} ` +
-      `and ${formatQuantity(key, evaluation.usage)} ${evaluation.usage === 1 ? "is" : "are"} in use. ` +
+      `and ${formatQuantity(key, evaluation.usage)} ${key === "knowledge.storage.bytes" || evaluation.usage === 1 ? "is" : "are"} in use. ` +
       `Contact Nepal Tech to upgrade.`,
     "PLAN_LIMIT_EXCEEDED",
     403,

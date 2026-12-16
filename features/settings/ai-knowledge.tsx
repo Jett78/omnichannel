@@ -50,6 +50,7 @@ export function AiKnowledge({
   const [entries, setEntries] = useState(initialEntries);
   const [documents, setDocuments] = useState(initialDocuments);
   const [notice, setNotice] = useState<string | null>(null);
+  const [dialogError, setDialogError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
@@ -86,6 +87,7 @@ export function AiKnowledge({
     setContent("");
     setStagedFiles([]);
     setConfirmDeleteDocId(null);
+    setDialogError(null);
     setDialogOpen(true);
   }
 
@@ -95,11 +97,23 @@ export function AiKnowledge({
     setContent(entry.content);
     setStagedFiles([]);
     setConfirmDeleteDocId(null);
+    setDialogError(null);
     setDialogOpen(true);
+  }
+
+  async function apiMessage(res: Response | null, fallback: string): Promise<string> {
+    if (!res) return fallback;
+    const data: unknown = await res.json().catch(() => null);
+    const msg =
+      data && typeof data === "object" && "error" in data
+        ? (data as { error: { message?: string } }).error.message
+        : undefined;
+    return msg ?? fallback;
   }
 
   async function save() {
     if (!title.trim() || !content.trim() || saving) return;
+    setDialogError(null);
     setSaving(true);
     const res = editingId
       ? await fetch(`${apiBase}/${editingId}`, {
@@ -114,7 +128,9 @@ export function AiKnowledge({
         }).catch(() => null);
     if (!res?.ok) {
       setSaving(false);
-      setNotice("Could not save that knowledge entry.");
+      // Inside the dialog, with the API message (plan limits included) —
+      // the card notice sits behind the dialog.
+      setDialogError(await apiMessage(res, "Could not save that knowledge entry."));
       return;
     }
     const body = (await res.json()) as { item: KnowledgeEntryView };
@@ -125,7 +141,7 @@ export function AiKnowledge({
         : [...prev, saved].sort((a, b) => a.title.localeCompare(b.title)),
     );
     // Files picked in the modal upload against the saved entry.
-    let uploadFailed = false;
+    let uploadError: string | null = null;
     for (const file of stagedFiles) {
       const form = new FormData();
       form.set("file", file);
@@ -135,15 +151,19 @@ export function AiKnowledge({
         const upBody = (await up.json()) as { item: KnowledgeDocumentView };
         setDocuments((prev) => [upBody.item, ...prev]);
       } else {
-        uploadFailed = true;
+        uploadError = await apiMessage(up, "A document could not be uploaded.");
       }
     }
     setSaving(false);
+    if (uploadError) {
+      // Entry exists now; keep the dialog open on it so retrying uploads
+      // against the saved entry instead of creating a duplicate.
+      setEditingId(saved.id);
+      setDialogError(`The entry was saved, but a document could not be uploaded. ${uploadError}`);
+      return;
+    }
     setStagedFiles([]);
     setDialogOpen(false);
-    if (uploadFailed) {
-      setNotice("The entry was saved, but a document could not be uploaded.");
-    }
   }
 
   async function remove(entry: KnowledgeEntryView) {
@@ -491,6 +511,14 @@ export function AiKnowledge({
                 </div>
               </div>
             </div>
+            {dialogError ? (
+              <p
+                role="alert"
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+              >
+                {dialogError}
+              </p>
+            ) : null}
             <DialogFooter>
               <Button variant="ghost" onClick={() => setDialogOpen(false)}>
                 Cancel

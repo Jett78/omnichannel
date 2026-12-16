@@ -151,10 +151,27 @@ export const knowledgeDocumentService = {
         select: VIEW_SELECT,
       });
     });
-    await getQueues().knowledge.add("extract", {
-      documentId: row.id,
-      workspaceId,
-    });
+    try {
+      await getQueues().knowledge.add("extract", {
+        documentId: row.id,
+        workspaceId,
+      });
+    } catch (error) {
+      // The row is already committed; failing the request here would
+      // tell the user the upload failed while a PROCESSING document
+      // sits in their list forever (no requeue sweep exists). Settle
+      // it as FAILED with the reason so they can delete + re-upload.
+      console.error("[knowledge] enqueue failed", error);
+      const failed = await prisma.knowledgeDocument.update({
+        where: { id: row.id },
+        data: {
+          status: "FAILED",
+          error: "Processing could not start. Delete this document and upload it again.",
+        },
+        select: VIEW_SELECT,
+      });
+      return toView(failed);
+    }
     return toView(row);
   },
 

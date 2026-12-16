@@ -93,6 +93,7 @@ export function TeamManagement({
   invitations = [],
   currentUserId,
   currentRole,
+  teamLimit = null,
 }: {
   workspaceId: string;
   workspaceName: string;
@@ -101,9 +102,17 @@ export function TeamManagement({
   invitations?: InvitationData[];
   currentUserId: string;
   currentRole: Role;
+  /** Org-wide teams.max usage; null when unlimited or not enforced. */
+  teamLimit?: { limit: number; usage: number; planName: string } | null;
 }) {
   const router = useRouter();
-  const [message, setMessage] = useState<string | null>(null);
+  // Feedback renders where the user acted (invite form / invitations /
+  // team dialog / page top), never at the bottom of the page.
+  const [message, setMessage] = useState<{
+    text: string;
+    tone: "error" | "success";
+    scope: "invite" | "invitations" | "team" | "page";
+  } | null>(null);
   const [inviteUrl, setInviteUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -128,16 +137,39 @@ export function TeamManagement({
     return { ok: true, message: "Saved." };
   }
 
-  async function run(fn: () => Promise<{ ok: boolean; message: string }>) {
+  async function run(
+    fn: () => Promise<{ ok: boolean; message: string }>,
+    scope: "invite" | "invitations" | "team" | "page" = "page",
+  ) {
     setBusy(true);
     setMessage(null);
     try {
       const result = await fn();
-      setMessage(result.message);
+      setMessage({
+        text: result.message,
+        tone: result.ok ? "success" : "error",
+        scope,
+      });
       if (result.ok) router.refresh();
     } finally {
       setBusy(false);
     }
+  }
+
+  function renderMessage(scope: "invite" | "invitations" | "team" | "page") {
+    if (!message || message.scope !== scope) return null;
+    return (
+      <p
+        role={message.tone === "error" ? "alert" : "status"}
+        className={
+          message.tone === "error"
+            ? "rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+            : "rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+        }
+      >
+        {message.text}
+      </p>
+    );
   }
 
   // ─── Teams (Chatwoot-style create/edit + agent picker) ──────────────
@@ -184,7 +216,7 @@ export function TeamManagement({
     if (!teamDialog) return;
     const name = formName.trim();
     if (name.length < 2) {
-      setMessage("Team name must be at least 2 characters.");
+      setMessage({ text: "Team name must be at least 2 characters.", tone: "error", scope: "team" });
       return;
     }
     setBusy(true);
@@ -197,7 +229,7 @@ export function TeamManagement({
           allowAutoAssign: formAutoAssign,
           memberIds: [...formMemberIds],
         });
-        setMessage(result.ok ? `Team "${name}" created.` : result.message);
+        setMessage({ text: result.ok ? `Team "${name}" created.` : result.message, tone: result.ok ? "success" : "error", scope: result.ok ? "page" : "team" });
         if (result.ok) {
           setTeamDialog(null);
           router.refresh();
@@ -211,7 +243,7 @@ export function TeamManagement({
         allowAutoAssign: formAutoAssign,
       });
       if (!basics.ok) {
-        setMessage(basics.message);
+        setMessage({ text: basics.message, tone: "error", scope: "team" });
         return;
       }
       const membership = await callApi(
@@ -219,7 +251,7 @@ export function TeamManagement({
         "PUT",
         { memberIds: [...formMemberIds] },
       );
-      setMessage(membership.ok ? `Team "${name}" updated.` : membership.message);
+      setMessage({ text: membership.ok ? `Team "${name}" updated.` : membership.message, tone: membership.ok ? "success" : "error", scope: membership.ok ? "page" : "team" });
       if (membership.ok) {
         setTeamDialog(null);
         router.refresh();
@@ -261,7 +293,7 @@ export function TeamManagement({
             data && typeof data === "object" && "error" in data
               ? (data as { error: { message?: string } }).error.message
               : undefined;
-          setMessage(msg ?? "Invite failed.");
+          setMessage({ text: msg ?? "Invite failed.", tone: "error", scope: "invite" });
           return;
         }
         const url =
@@ -269,9 +301,11 @@ export function TeamManagement({
             ? (data as { inviteUrl: string }).inviteUrl
             : null;
         setInviteUrl(url);
-        setMessage(
-          `Invitation emailed to ${String(formData.get("email") ?? "")}. You can also share the link below directly.`,
-        );
+        setMessage({
+          text: `Invitation emailed to ${String(formData.get("email") ?? "")}. You can also share the link below directly.`,
+          tone: "success",
+          scope: "invite",
+        });
         form.reset();
         router.refresh();
       } finally {
@@ -282,6 +316,7 @@ export function TeamManagement({
 
   return (
     <div className="flex flex-col gap-4">
+      {renderMessage("page")}
       <Card>
         <CardHeader>
           <CardTitle>Team members</CardTitle>
@@ -431,6 +466,7 @@ export function TeamManagement({
               Your role cannot invite members.
             </p>
           )}
+          {renderMessage("invite")}
           {inviteUrl ? (
             <p className="bg-muted rounded-md p-2 text-xs break-all">
               Invite link: <span className="font-mono">{inviteUrl}</span>
@@ -448,7 +484,8 @@ export function TeamManagement({
               7-day link and invalidates the old one.
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="flex flex-col gap-3">
+            {renderMessage("invitations")}
             <ul className="flex flex-col divide-y">
               {invitations.map((invitation) => (
                 <li
@@ -476,10 +513,22 @@ export function TeamManagement({
                             role: invitation.role,
                           }),
                         });
-                        return res.ok
-                          ? { ok: true, message: `Invitation re-sent to ${invitation.email}.` }
-                          : { ok: false, message: "Could not resend the invitation." };
-                      })
+                        if (res.ok) {
+                          return {
+                            ok: true,
+                            message: `Invitation re-sent to ${invitation.email}.`,
+                          };
+                        }
+                        const data: unknown = await res.json().catch(() => null);
+                        const msg =
+                          data && typeof data === "object" && "error" in data
+                            ? (data as { error: { message?: string } }).error.message
+                            : undefined;
+                        return {
+                          ok: false,
+                          message: msg ?? "Could not resend the invitation.",
+                        };
+                      }, "invitations")
                     }
                   >
                     Resend
@@ -489,11 +538,13 @@ export function TeamManagement({
                     size="sm"
                     disabled={busy}
                     onClick={() =>
-                      void run(() =>
-                        callApi(
-                          `/api/workspaces/${workspaceId}/invitations/${invitation.id}`,
-                          "DELETE",
-                        ),
+                      void run(
+                        () =>
+                          callApi(
+                            `/api/workspaces/${workspaceId}/invitations/${invitation.id}`,
+                            "DELETE",
+                          ),
+                        "invitations",
                       )
                     }
                   >
@@ -732,11 +783,34 @@ export function TeamManagement({
               </p>
             </div>
           </div>
+          {teamDialog?.mode === "create" &&
+          teamLimit &&
+          teamLimit.usage >= teamLimit.limit ? (
+            <p
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+            >
+              Your {teamLimit.planName} includes {teamLimit.limit} team
+              {teamLimit.limit === 1 ? "" : "s"} and {teamLimit.usage}{" "}
+              {teamLimit.usage === 1 ? "is" : "are"} in use. Contact Nepal Tech to
+              upgrade.
+            </p>
+          ) : null}
+          {renderMessage("team")}
           <DialogFooter>
             <Button variant="outline" onClick={() => setTeamDialog(null)} disabled={busy}>
               Cancel
             </Button>
-            <Button onClick={() => void saveTeam()} disabled={busy} className="rounded-full">
+            <Button
+              onClick={() => void saveTeam()}
+              disabled={
+                busy ||
+                (teamDialog?.mode === "create" &&
+                  teamLimit !== null &&
+                  teamLimit.usage >= teamLimit.limit)
+              }
+              className="rounded-full"
+            >
               {busy
                 ? "Saving…"
                 : teamDialog?.mode === "edit"
@@ -788,11 +862,6 @@ export function TeamManagement({
         </AlertDialogContent>
       </AlertDialog>
 
-      {message ? (
-        <p className="text-sm" role="status">
-          {message}
-        </p>
-      ) : null}
     </div>
   );
 }
