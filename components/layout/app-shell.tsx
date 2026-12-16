@@ -17,6 +17,7 @@ export function AppShell({
   children,
   user,
   isPlatformAdmin = false,
+  canViewSubscription = false,
   planBanner = null,
   workspaces = [],
   activeWorkspaceId = null,
@@ -29,6 +30,8 @@ export function AppShell({
   user?: { name: string; email: string };
   /** Shows the Admin console entry in the sidebar (Phase A). */
   isPlatformAdmin?: boolean;
+  /** OWNER/ADMIN of the active workspace: show Subscription nav. */
+  canViewSubscription?: boolean;
   /** Phase D subscription banner (lifecycle / near-limit usage). */
   planBanner?: { kind: string; message: string } | null;
   workspaces?: WorkspaceOption[];
@@ -73,6 +76,7 @@ export function AppShell({
         activeWorkspaceId={activeWorkspaceId}
         user={user}
         isPlatformAdmin={isPlatformAdmin}
+        canViewSubscription={canViewSubscription}
         inboxUnreadCount={inboxUnreadCount}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebar}
@@ -111,6 +115,7 @@ export function AppShell({
             activeWorkspaceId={activeWorkspaceId}
             user={user}
             isPlatformAdmin={isPlatformAdmin}
+            canViewSubscription={canViewSubscription}
             inboxUnreadCount={inboxUnreadCount}
             className="h-full shadow-xl"
             onNavigate={() => setMobileOpen(false)}

@@ -1103,5 +1103,63 @@ export const platformPlansService = {
     return { effective, usage };
   },
 
+  /**
+   * Customer Subscription page data: current subscription +
+   * effective entitlements + usage, the public published plans
+   * (latest version per code), and the current plan's own prices
+   * (the current plan may be non-public, so its price cannot come
+   * from the public list). Plans are admin-created and bounded;
+   * no subscriber data is loaded.
+   */
+  async customerSubscription(organizationId: string, workspaceId?: string) {
+    const [effective, usage, publicPlanRows] = await Promise.all([
+      getEffectiveEntitlements(organizationId, workspaceId),
+      getOrganizationUsage(organizationId),
+      prisma.plan.findMany({
+        where: { status: "PUBLISHED", isPublic: true },
+        orderBy: [{ sortOrder: "asc" }, { code: "asc" }, { version: "desc" }],
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          description: true,
+          prices: {
+            orderBy: { interval: "asc" },
+            select: { interval: true, currency: true, amount: true, compareAtAmount: true },
+          },
+          entitlements: { select: { key: true, value: true } },
+        },
+      }),
+    ]);
+    // Latest published version per code only.
+    const seenCodes = new Set<string>();
+    const publicPlans = publicPlanRows
+      .filter((plan) => {
+        if (seenCodes.has(plan.code)) return false;
+        seenCodes.add(plan.code);
+        return true;
+      })
+      .map((plan) => ({
+        id: plan.id,
+        code: plan.code,
+        name: plan.name,
+        description: plan.description,
+        prices: plan.prices,
+        entitlements: Object.fromEntries(
+          plan.entitlements
+            .filter((e) => isEntitlementKey(e.key))
+            .map((e) => [e.key, normalizeEntitlementValue(e.key as EntitlementKey, e.value)]),
+        ) as Partial<Record<EntitlementKey, number | boolean | null>>,
+      }));
+    const currentPrices = effective.plan
+      ? await prisma.planPrice.findMany({
+          where: { planId: effective.plan.id },
+          orderBy: { interval: "asc" },
+          select: { interval: true, currency: true, amount: true, compareAtAmount: true },
+        })
+      : [];
+    return { effective, usage, publicPlans, currentPrices };
+  },
+
   getCurrentSubscription,
 };

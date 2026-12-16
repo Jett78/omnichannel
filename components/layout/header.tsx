@@ -66,6 +66,7 @@ const TITLES: Record<string, string> = {
   "/automation": "Automation",
   "/team": "Team",
   "/analytics": "Analytics",
+  "/subscription": "Subscription",
   "/settings": "Settings",
   "/onboarding": "Onboarding",
   "/profile": "Profile",

@@ -5,6 +5,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { getActiveWorkspace } from "@/lib/active-workspace";
 import { getWorkspacePlanBanner } from "@/lib/entitlement-enforcement";
 import { getCurrentUser } from "@/lib/auth";
+import { hasPermission } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { workspaceService } from "@/services/workspace.service";
 
@@ -79,10 +80,15 @@ export default async function DashboardLayout({ children }: { children: ReactNod
         : Promise.resolve(null),
     ]);
 
+  const activeRole = activeWorkspace
+    ? workspaces.find((w) => w.id === activeWorkspace.id)?.members[0]?.role
+    : undefined;
+
   return (
     <AppShell
       user={{ name: user.name, email: user.email }}
       isPlatformAdmin={dbUser?.isPlatformAdmin ?? false}
+      canViewSubscription={activeRole ? hasPermission(activeRole, "workspace.update") : false}
       planBanner={planBanner}
       inboxUnreadCount={inboxUnreadCount}
       searchContacts={searchContacts.map((c) => ({

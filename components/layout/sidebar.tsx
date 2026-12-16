@@ -5,6 +5,7 @@ import {
   Bell,
   Bot,
   Cable,
+  CreditCard,
   Inbox,
   LayoutDashboard,
   PanelLeftClose,
@@ -31,6 +32,7 @@ const NAV_ITEMS = [
   { href: "/team", label: "Team", icon: Users },
   { href: "/analytics", label: "Analytics", icon: BarChart3 },
   { href: "/notifications", label: "Notifications", icon: Bell },
+  { href: "/subscription", label: "Subscription", icon: CreditCard, ownerAdminOnly: true },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;
 
@@ -39,6 +41,7 @@ export function Sidebar({
   activeWorkspaceId = null,
   user,
   isPlatformAdmin = false,
+  canViewSubscription = false,
   inboxUnreadCount = 0,
   className,
   onNavigate,
@@ -50,6 +53,8 @@ export function Sidebar({
   user?: { name: string; email: string };
   /** Platform superadmin: show the Admin console entry (Phase A). */
   isPlatformAdmin?: boolean;
+  /** OWNER/ADMIN of the active workspace: show Subscription. */
+  canViewSubscription?: boolean;
   /** Total unread messages across OPEN conversations in the active workspace. */
   inboxUnreadCount?: number;
   className?: string;
@@ -142,7 +147,7 @@ export function Sidebar({
       </div>
 
       <nav className="flex flex-col gap-1 overflow-y-auto px-3 py-4" aria-label="Main navigation">
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.filter((item) => !("ownerAdminOnly" in item && item.ownerAdminOnly) || canViewSubscription).map((item) => {
           const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
           const Icon = item.icon;
           const isInbox = "badge" in item && item.badge === "inbox";
